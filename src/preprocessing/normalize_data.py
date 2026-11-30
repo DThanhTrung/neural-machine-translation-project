@@ -1,3 +1,4 @@
+import argparse
 import html
 import re
 import unicodedata
@@ -21,6 +22,7 @@ VIETNAMESE_GLUED_RE = re.compile(
 def normalize_text(text: str) -> str:
     text = html.unescape(text)
     text = unicodedata.normalize("NFC", text)
+    text = text.replace(",", " , ")
     return " ".join(text.split())
 
 # Chuản hóa tiếng anh
@@ -53,13 +55,21 @@ def normalize_file(input_path: Path, output_path: Path) -> None:
     print(f"[OK] {output_path}: {total_lines} lines")
 
 def main() -> None:
-    for corpus, split, language in product(
-        ("IWSLT", "PhoMT"), ("train", "dev", "test"), ("en", "vi")
-    ):
-        relative_path = Path(corpus) / split / f"{split}.{language}.txt"
-        normalize_file(INPUT_DIR / relative_path, OUTPUT_DIR / relative_path)
+    parser = argparse.ArgumentParser(description="Normalize parallel English and Vietnamese text files.")
+    parser.add_argument(
+        "--corpus", choices=("IWSLT", "PhoMT"),
+        help="Process only this corpus and write split folders directly under the output directory.",
+    )
+    parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
+    args = parser.parse_args()
 
-    print(f"Done: {OUTPUT_DIR}")
+    corpora = (args.corpus,) if args.corpus else ("IWSLT", "PhoMT")
+    for corpus, split, language in product(corpora, ("train", "dev", "test"), ("en", "vi")):
+        split_path = Path(split) / f"{split}.{language}.txt"
+        output_path = split_path if args.corpus else Path(corpus) / split_path
+        normalize_file(INPUT_DIR / corpus / split_path, args.output_dir / output_path)
+
+    print(f"Done: {args.output_dir}")
 
 
 if __name__ == "__main__":

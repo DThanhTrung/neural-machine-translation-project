@@ -3,10 +3,10 @@
 Implementation of seq2seq attention (LSTM) and Transformers from scratch to translate from English to Vietnamese.
 
 Cấu trúc tổng thể dự kiến của dự án được mô tả dưới đây. Nhánh
-`huy-dataset-loader` đã triển khai tokenizer whitespace, xây/lưu/tải vocabulary,
-pipeline loader trong `src/data/`, script chạy thử và kiểm thử. Chuẩn hóa dữ
-liệu do phần tiền xử lý của nhóm cung cấp; cấu hình và các mô hình chưa có
-đầy đủ trên nhánh này.
+`huy-dataset-loader` chứa tokenizer/loader giai đoạn 1 và seq2seq LSTM có
+attention giai đoạn 2. Nhánh đã tích hợp `main`, gồm preprocessing, Trainer,
+metrics và phần Transformer của nhóm. Transformer và các script chung cũ còn
+các phần chưa triển khai; chạy LSTM bằng `scripts.train_lstm`/`scripts.translate_lstm`.
 
 ```
 neural-machine-translation-project/
@@ -39,6 +39,7 @@ neural-machine-translation-project/
 │   ├── models/               # Định nghĩa các mô hình mạng
 │   │   ├── __init__.py
 │   │   ├── lstm.py		        # Seq2Seq LSTM (Encoder, Decoder, Attention)
+│   │   ├── lstm_config.py     # Dataclass cấu hình, kiểm tra ID/tham số
 │   │   └── transformer.py    # Transformer (Multi-Head Attention, Positional Encoding, etc.)
 │   ├── modules/              # Các module phụ trợ
 │   │   ├── __init__.py
@@ -46,9 +47,13 @@ neural-machine-translation-project/
 │   │   └── embedding.py      # Thuật toán Embedding từ trước khi đưa vào mô hình
 │   │   ├── lstm/             # Các module phụ trợ của riêng mô hình LSTM (Encoder, Decoder, Attention của LSTM, …)
 │   │   ├── transformer/      # Các module phụ trợ của riêng mô hình Transformers (Positional Embedding, Self Attention, Cross Attention, FFN, Layer Norm, Activation, …)
+│   ├── inference/
+│   │   ├── __init__.py
+│   │   └── lstm_translator.py # Wrapper nhận câu chữ, trả ID dự đoán
 │   ├── training/             # Vòng lặp huấn luyện & tối ưu
 │   │   ├── __init__.py
 │   │   ├── trainer.py        # Class Trainer tổng quát (train, validation, checkpoint)
+│   │   ├── lstm_checkpoint.py # Lưu model + cấu hình + hai vocabulary + optimizer
 │   │   └── optimizer.py      # Optimizer & Learning Rate Scheduler (vd: Noam Scheduler)
 │   └── evaluation/           # Đánh giá & Trực quan hóa
 │       ├── __init__.py
@@ -59,10 +64,13 @@ neural-machine-translation-project/
 │   ├── build_tokenizers.py   # CLI xây tokenizer từ hai đường dẫn train
 │   ├── export_tokenizer.py   # CLI xuất ID/câu decode ra file
 │   ├── preview_data.py       # Chạy thử loader và embedding trên dữ liệu thật
+│   ├── train_lstm.py         # Huấn luyện LSTM, chọn checkpoint theo dev loss
+│   ├── translate_lstm.py     # Dịch câu với checkpoint, xuất attention map
 │   ├── train.py              # Huấn luyện mô hình
 │   └── inference.py          # Dịch câu và xuất ma trận attention
 ├── tests/                    # Unit tests cho các module
 │   ├── test_dataset.py        # Kiểm thử reader, dataset và batch loader
+│   ├── test_lstm.py           # Forward/backward, attention, generation, overfit và checkpoint
 │   ├── test_tokenizer.py      # Kiểm thử tokenizer, JSON và tích hợp loader
 │   └── test_tokenizer_export.py # Kiểm thử xuất file encode/decode
 ├── artifacts/tokenizers/      # JSON sinh cục bộ, được gitignore
@@ -113,7 +121,7 @@ corpus nội dung, vì chúng được dành riêng cho pipeline.
 CLI nhận **hai đường dẫn train**. Ví dụ chạy bằng dữ liệu đang có trong repo:
 
 ```bash
-python -m scripts.build_tokenizers --en-path data/raw/train-en-vi/train.en --vi-path data/raw/train-en-vi/train.vi --min-freq 2
+python -m scripts.build_tokenizers --en-path data/raw/IWSLT/train/train.en.txt --vi-path data/raw/IWSLT/train/train.vi.txt --min-freq 2
 ```
 
 Khi dữ liệu đã chuẩn hóa của Vũ sẵn sàng, thay hai đường dẫn trên bằng file
@@ -160,9 +168,9 @@ Hai JSON trong `artifacts/tokenizers/` lưu **mapping**. Để lưu **kết qu�
 tokenizer):
 
 ```bash
-python -m scripts.export_tokenizer encode --tokenizer artifacts/tokenizers/source.json --input data/raw/dev-2012-en-vi/tst2012.en --output artifacts/outputs/dev.en.encoded.jsonl
+python -m scripts.export_tokenizer encode --tokenizer artifacts/tokenizers/source.json --input data/raw/IWSLT/dev/dev.en.txt --output artifacts/outputs/dev.en.encoded.jsonl
 python -m scripts.export_tokenizer decode --tokenizer artifacts/tokenizers/source.json --input artifacts/outputs/dev.en.encoded.jsonl --output artifacts/outputs/dev.en.decoded.jsonl
-python -m scripts.export_tokenizer encode --tokenizer artifacts/tokenizers/target.json --input data/raw/dev-2012-en-vi/tst2012.vi --output artifacts/outputs/dev.vi.encoded.jsonl
+python -m scripts.export_tokenizer encode --tokenizer artifacts/tokenizers/target.json --input data/raw/IWSLT/dev/dev.vi.txt --output artifacts/outputs/dev.vi.encoded.jsonl
 python -m scripts.export_tokenizer decode --tokenizer artifacts/tokenizers/target.json --input artifacts/outputs/dev.vi.encoded.jsonl --output artifacts/outputs/dev.vi.decoded.jsonl
 ```
 
@@ -257,8 +265,8 @@ Sau khi đã tạo hoặc tải `source_tokenizer` và `target_tokenizer`:
 from src.data import create_dataloader
 
 train_loader = create_dataloader(
-    source_path="data/raw/train-en-vi/train.en",
-    target_path="data/raw/train-en-vi/train.vi",
+    source_path="data/raw/IWSLT/train/train.en.txt",
+    target_path="data/raw/IWSLT/train/train.vi.txt",
     source_tokenizer=source_tokenizer,
     target_tokenizer=target_tokenizer,
     batch_size=64,
@@ -267,8 +275,8 @@ train_loader = create_dataloader(
 )
 
 validation_loader = create_dataloader(
-    source_path="data/raw/dev-2012-en-vi/tst2012.en",
-    target_path="data/raw/dev-2012-en-vi/tst2012.vi",
+    source_path="data/raw/IWSLT/dev/dev.en.txt",
+    target_path="data/raw/IWSLT/dev/dev.vi.txt",
     source_tokenizer=source_tokenizer,
     target_tokenizer=target_tokenizer,
     batch_size=64,
@@ -283,7 +291,7 @@ for src, tgt in train_loader:
     # criterion = CrossEntropyLoss(ignore_index=target_tokenizer.pad_id)
 ```
 
-Với test, dùng `data/raw/test-2013-en-vi/tst2013.en` và `tst2013.vi`, giữ
+Với test, dùng `data/raw/IWSLT/test/test.en.txt` và `test.vi.txt`, giữ
 `shuffle=False`. Mặc định giữ batch cuối dù ít mẫu hơn `batch_size`.
 
 Mỗi file chứa một câu trên một dòng, mã hóa UTF-8 (có thể có BOM). Hai file phải
@@ -297,7 +305,7 @@ tiền xử lý chung của nhóm.
 ```python
 from src.data import ParallelTextReader
 
-reader = ParallelTextReader("data/raw/train-en-vi/train.en", "data/raw/train-en-vi/train.vi")
+reader = ParallelTextReader("data/raw/IWSLT/train/train.en.txt", "data/raw/IWSLT/train/train.vi.txt")
 pairs = reader.read()
 print(reader.stats)  # total_pairs, skipped_empty_pairs; có thêm thuộc tính kept_pairs
 ```
@@ -327,7 +335,7 @@ Chế độ mặc định không đổi: `(src, tgt)`. Xem [INTERFACES.md](INTER
 Chạy từ thư mục gốc repo, trong môi trường đã cài PyTorch:
 
 ```bash
-python -m scripts.build_tokenizers --en-path data/raw/train-en-vi/train.en --vi-path data/raw/train-en-vi/train.vi
+python -m scripts.build_tokenizers --en-path data/raw/IWSLT/train/train.en.txt --vi-path data/raw/IWSLT/train/train.vi.txt
 python -m scripts.preview_data --batch-size 4
 python -m scripts.preview_data --batch-size 4 --return-tokens
 python -m unittest discover -s tests -v
@@ -339,3 +347,119 @@ train raw hiện có; để xem dữ liệu khác, truyền cả `--source-path`
 `--target-path`. Preview in thống kê, batch, encode/decode và thử embedding.
 Việc chạy thử bằng train raw xác nhận pipeline kỹ thuật; vocab huấn luyện cuối
 cùng cần xây từ train đã được Vũ chuẩn hóa.
+
+## LSTM có attention (giai đoạn 2)
+
+`Seq2SeqLSTM` nhận tensor ID nguồn/đích, sở hữu embedding riêng cho hai ngôn
+ngữ và trả logits thô cho CrossEntropyLoss. Đây là encoder/decoder LSTM một
+chiều có Bahdanau attention. Dùng các primitive `nn.LSTM`, `nn.Embedding`,
+`nn.Linear`; nhóm tự viết kiến trúc seq2seq, attention và vòng giải mã.
+
+| File/class | Trách nhiệm và API |
+| --- | --- |
+| `src/models/lstm_config.py` / `LSTMConfig` | Cấu hình và kiểm tra kích thước/special ID |
+| `src/modules/lstm/encoder.py` / `LSTMEncoder.forward` | Embedding nguồn, packing theo độ dài, output và `(hidden, cell)` |
+| `src/modules/lstm/attention.py` / `BahdanauAttention.forward` | Additive attention, che padding nguồn trước softmax |
+| `src/modules/lstm/decoder.py` / `LSTMDecoder.forward_step` | Một bước LSTM, context và projection ra vocab đích |
+| `src/models/lstm.py` / `Seq2SeqLSTM.forward` | Teacher forcing hoàn toàn, logits `[B,T,V_vi]` |
+| `src/models/lstm.py` / `Seq2SeqLSTM.generate` | Greedy batch, ID `[B,L]` và attention `[B,L,S]` |
+| `src/inference/lstm_translator.py` / `LSTMTranslator` | API `generate(sentence: str) -> list[int]` theo biên bản |
+| `src/training/lstm_checkpoint.py` / `LSTMCheckpoint` | Lưu/tải weights, model config, hai vocabulary, epoch và optimizer state |
+
+Huấn luyện dùng lại `Trainer` của nhóm: nhận `(src, tgt)` hoặc batch dict,
+tách `decoder_input=tgt[:, :-1]`, `labels=tgt[:, 1:]`. Loss là
+`CrossEntropyLoss(ignore_index=tgt_pad_id)`, optimizer AdamW, có gradient
+clipping. Loss mỗi epoch được tính theo số token hợp lệ, không trung bình
+các batch có độ dài khác nhau với trọng số bằng nhau.
+
+Source phải padding bên phải, mỗi câu có ít nhất một token. Model tự tính
+độ dài từ PAD ID nguồn khi không truyền `src_lengths`; nếu truyền lengths
+thì phải khớp. `pack_padded_sequence(enforce_sorted=False)` giữ thứ tự batch.
+Target PAD ID lấy từ tokenizer Việt; không dùng chung PAD ID giữa hai vocab.
+
+Khi generate, model tạm bật eval/no_grad rồi khôi phục trạng thái train/eval
+của caller. Bắt đầu bằng BOS, cấm sinh PAD/BOS/MASK trước EOS. Mỗi câu dừng
+riêng khi gặp EOS; các bước dư được PAD và attention bằng 0. ID trả về không
+có BOS, có EOS nếu đã sinh; khi chạm max_len không tự thêm EOS giả. Trọng số
+attention cùng chiều với ID dự đoán, gồm cả hàng EOS; bỏ hàng đó khi vẽ token chữ.
+Hiện dùng greedy, chưa có beam search hoặc scheduled sampling.
+
+### Huấn luyện chính thức
+
+Chuẩn bị dữ liệu đã chuẩn hóa đúng cấu trúc:
+
+```text
+data/processed/
+├── train/train.en.txt, train.vi.txt
+├── dev/dev.en.txt, dev.vi.txt
+└── test/test.en.txt, test.vi.txt
+```
+
+Để chuẩn hóa riêng IWSLT15, chạy `python -m src.preprocessing.normalize_data
+--corpus IWSLT` từ thư mục gốc. Lệnh tạo trực tiếp ba thư mục split ở trên.
+Nếu đã có dữ liệu ở đường dẫn đích, dùng `--output-dir` để tạo ở thư mục mới.
+Với nhiều corpus, nhóm cần thống nhất và gộp dữ liệu theo từng split ở bước
+tiền xử lý. LSTM đọc ba split từ thư mục chỉ định bằng `--data-dir`.
+
+```bash
+python -m scripts.build_tokenizers --en-path data/processed/train/train.en.txt --vi-path data/processed/train/train.vi.txt
+python -m scripts.train_lstm --data-dir data/processed --tokenizer-dir artifacts/tokenizers --run-dir artifacts/lstm
+```
+
+Thiết lập trong `configs/lstm_config.yaml`: embedding/hidden 256, một tầng,
+dropout 0.1, AdamW lr=0.001, batch 32, 10 epoch. Đây là cấu hình khởi đầu,
+chưa được tinh chỉnh cho chất lượng dịch. Có thể override bằng CLI; dùng
+`python -m scripts.train_lstm --help` để xem. Script mặc định một CPU thread;
+chọn `--threads`, `--device cpu/cuda/auto` theo môi trường.
+
+Lần chạy baseline IWSLT15 dùng 133.166 cặp train, 1.553 cặp dev và 1.268 cặp
+test. Xây tokenizer từ train đã chuẩn hóa như lệnh trên, rồi chạy:
+
+```bash
+python -m scripts.train_lstm --data-dir data/processed --tokenizer-dir artifacts/tokenizers --run-dir artifacts/lstm-iwslt-baseline --device cpu --threads 2 --epochs 1 --batch-size 8 --embedding-dim 128 --hidden-dim 128 --max-decode-length 40
+```
+
+Kết quả baseline với seed 42 là dev BLEU `0.11656` và test BLEU `0.12567`
+theo hàm BLEU hiện tại của nhóm (thang 0–1).
+
+Output trong run-dir (gitignore):
+
+- `run_config.json`: cấu hình thực tế, đường dẫn và số mẫu sử dụng.
+- `history.jsonl`: train loss, dev loss và dev BLEU từng epoch.
+- `best.pt`: checkpoint có dev loss thấp nhất; `last.pt`: epoch cuối.
+- `results.json`: loss/BLEU test của best checkpoint, chỉ đánh giá sau chọn model.
+
+BLEU hiện dùng API của nhóm, thang **0–1**, không phải SacreBLEU 0–100.
+Điểm từ hai cách tính không nên dùng thay thế nhau trong bảng so sánh.
+Checkpoint đóng gói vocabulary nên dịch không phụ thuộc JSON tokenizer nằm
+ngoài. Không ghép checkpoint với mapping đã xây lại. Optimizer state được lưu
+để có thể tiếp tục train bằng API; CLI hiện khởi tạo một run mới, chưa có `--resume`.
+
+### Chạy kiểm tra nhanh bằng dữ liệu raw có sẵn
+
+Lệnh này chỉ thử pipeline trên một tập nhỏ, không phải kết quả thí nghiệm cuối:
+
+```bash
+python -m scripts.build_tokenizers --en-path data/raw/IWSLT/train/train.en.txt --vi-path data/raw/IWSLT/train/train.vi.txt
+python -m scripts.train_lstm --data-dir data/raw/IWSLT --run-dir artifacts/lstm-smoke --epochs 1 --batch-size 4 --embedding-dim 16 --hidden-dim 32 --max-decode-length 12 --train-limit 16 --eval-limit 8
+python -m scripts.translate_lstm --checkpoint artifacts/lstm-smoke/best.pt --sentence "I love learning ." --max-len 12 --attention-output artifacts/lstm-smoke/attention.png
+```
+
+`results.json` đánh dấu `limited_run=true` khi dùng giới hạn mẫu. CLI dịch
+chuẩn hóa câu mới bằng `normalize_english_text` giống preprocessing của nhóm;
+run bằng raw ở ví dụ chỉ xác nhận kỹ thuật. Dùng dữ liệu chuẩn hóa nhất quán
+và train đủ trước khi đánh giá bản dịch. Lệnh dịch in ID/text và có thể lưu PNG
+attention, cắt đúng hàng EOS/PAD. Nếu mô hình sinh EOS ngay, bản dịch rỗng và
+không có nội dung để vẽ.
+
+```python
+from src.training.lstm_checkpoint import LSTMCheckpoint
+from src.inference import LSTMTranslator
+from src.preprocessing.normalize_data import normalize_english_text
+
+loaded = LSTMCheckpoint.load("artifacts/lstm/best.pt", device="cpu")
+translator = LSTMTranslator(loaded.model, loaded.source_tokenizer,
+                            loaded.target_tokenizer, normalizer=normalize_english_text)
+pred_ids = translator.generate("I love learning .")
+text = loaded.target_tokenizer.decode(pred_ids)  # Tiếng Việt
+```

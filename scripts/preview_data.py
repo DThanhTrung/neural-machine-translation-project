@@ -24,8 +24,8 @@ def main() -> None:
     if (args.source_path is None) != (args.target_path is None):
         parser.error("Provide --source-path and --target-path together.")
 
-    source_path = args.source_path or args.data_root / "train-en-vi/train.en"
-    target_path = args.target_path or args.data_root / "train-en-vi/train.vi"
+    source_path = args.source_path or args.data_root / "IWSLT/train/train.en.txt"
+    target_path = args.target_path or args.data_root / "IWSLT/train/train.vi.txt"
     source_json = args.tokenizer_dir / "source.json"
     target_json = args.tokenizer_dir / "target.json"
     if not source_json.is_file() or not target_json.is_file():

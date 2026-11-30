@@ -1,5 +1,51 @@
 # Giao diện dataset loader
 
+## API LSTM (giai đoạn 2)
+
+```python
+from src.models import LSTMConfig, Seq2SeqLSTM
+
+config = LSTMConfig(
+    src_vocab_size=len(source_tokenizer), tgt_vocab_size=len(target_tokenizer),
+    src_pad_id=source_tokenizer.pad_id, tgt_pad_id=target_tokenizer.pad_id,
+    bos_id=target_tokenizer.bos_id, eos_id=target_tokenizer.eos_id,
+    mask_id=target_tokenizer.mask_id,
+)
+model = Seq2SeqLSTM(config)
+logits = model(src, tgt[:, :-1])  # [B,T-1,V_vi], không softmax
+pred_ids, weights = model.generate(src, max_len=100)  # [B,L], [B,L,S]
+```
+
+`forward` dùng teacher forcing 100%; nhận optional `src_lengths` (LongTensor
+CPU/GPU), mặc định tự tính từ PAD ID nguồn. Không thay đổi API loader.
+Trainer hỗ trợ cả tuple và batch mở rộng; dùng PAD ID đích cho CrossEntropy.
+Encoder/decoder dùng nn.LSTM cùng số tầng và hidden size; attention là additive
+Bahdanau và mask bool True ở PAD. Source phải right-pad, không chứa câu toàn PAD.
+
+Generate trả ID không có BOS, giữ EOS, PAD sau EOS; hàng attention sau EOS
+bằng 0. EOS có hàng attention riêng nên bỏ hàng đó khi vẽ token nội dung.
+Khi chạm giới hạn, ID có thể không có EOS. Không tự chèn EOS. Từng câu trong
+batch dừng độc lập; mode train/eval của model được khôi phục sau generate.
+
+API câu chữ của biên bản nằm ở `LSTMTranslator.generate(sentence: str)`;
+model tensor API vẫn được giữ để dùng với evaluation theo batch:
+
+```python
+from src.inference import LSTMTranslator
+from src.preprocessing.normalize_data import normalize_english_text
+
+translator = LSTMTranslator(model, source_tokenizer, target_tokenizer,
+                            normalizer=normalize_english_text)
+ids = translator.generate("I love learning .")  # list[int], vocab tiếng Việt
+ids, attention = translator.generate_with_attention("I love learning .")
+```
+
+`LSTMCheckpoint` đóng gói cấu hình, hai vocabulary, weights, epoch và optimizer
+state. Khôi phục bằng `LSTMCheckpoint.load(path, device)`, trả object có
+`model`, `source_tokenizer`, `target_tokenizer`, `epoch`, `optimizer_state`.
+Metrics batch dùng `scripts.utils.evaluate_bleu_score(..., tokenizer=target_tokenizer)`
+đã chuyển sang `decode()`; attention visualization vẫn nhận token list và matrix 2D.
+
 ## Tokenizer chính thức (giai đoạn 1)
 
 ```python

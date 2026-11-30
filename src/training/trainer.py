@@ -1,180 +1,95 @@
+"""Shared batch-first training with a token-weighted validation loss."""
+
+from pathlib import Path
+
 import torch
-import torch.nn as nn
-from tqdm import tqdm
+from torch import nn
 
-import os
-from safetensors.tensorflow import save_file, load_file
 
-class Trainer :
-    def __init__(
-        self, 
-        model, 
-        optimizer,
-        criterion,
-        device,
-        clip_grad_norm=1.0
-    ) :
+class Trainer:
+    def __init__(self, model, optimizer, criterion, device, clip_grad_norm=1.0):
+        if getattr(criterion, "reduction", "mean") != "mean":
+            raise ValueError("Trainer expects a mean-reduced token loss.")
+        if clip_grad_norm <= 0:
+            raise ValueError("clip_grad_norm must be positive.")
         self.model = model
         self.optimizer = optimizer
-
-        self.criterion = criterion # Thường là nn.CrossEntropyLoss(ignore_index=pad_idx)
-
-        self.device = device
+        self.criterion = criterion
+        self.device = torch.device(device)
         self.clip_grad_norm = clip_grad_norm
 
-    def train_one_epoch(
-        self, 
-        dataloader,
-    ) :
-        self.model.train()
-        total_loss = 0.
+    def train_one_epoch(self, dataloader) -> float:
+        return self._run_epoch(dataloader, training=True)
 
-        for src, tgt in dataloader :
-            src = src.to(self.device)
-            tgt = tgt.to(self.device)
+    def evaluate(self, dataloader) -> float:
+        return self._run_epoch(dataloader, training=False)
 
-            self.optimizer.zero_grad()
+    def _run_epoch(self, dataloader, *, training: bool) -> float:
+        self.model.train(training)
+        total_loss, total_tokens = 0.0, 0
+        ignore_index = getattr(self.criterion, "ignore_index", -100)
+        with torch.set_grad_enabled(training):
+            for batch in dataloader:
+                if isinstance(batch, dict):
+                    src, tgt = batch["src"], batch["tgt"]
+                else:
+                    src, tgt = batch
+                src, tgt = src.to(self.device), tgt.to(self.device)
+                decoder_input, labels = tgt[:, :-1], tgt[:, 1:]
+                token_count = labels.ne(ignore_index).sum().item()
+                if token_count == 0:
+                    raise ValueError("Batch has no valid target labels.")
+                if training:
+                    self.optimizer.zero_grad()
+                # Both models receive ID tensors; model owns embeddings and masks.
+                logits = self.model(src, decoder_input)
+                loss = self.criterion(logits.reshape(-1, logits.size(-1)), labels.reshape(-1))
+                if not torch.isfinite(loss):
+                    raise ValueError("Training/evaluation loss is not finite.")
+                if training:
+                    loss.backward()
+                    nn.utils.clip_grad_norm_(self.model.parameters(), self.clip_grad_norm)
+                    self.optimizer.step()
+                total_loss += loss.item() * token_count
+                total_tokens += token_count
+        if total_tokens == 0:
+            raise ValueError("DataLoader has no target tokens.")
+        return total_loss / total_tokens
 
-            tgt_input = tgt[:, :-1]
-            tgt_out = tgt[:, 1:]
-
-            # Chú ý về teacher forcing (đặc biệt là trong LSTM)
-            output = self.model(
-                src,
-                tgt_input
-            )
-
-            # output shape: [batch_size, tgt_len - 1, vocab_size]
-            output_dim = output.shape[-1]
-            output = output.reshape(-1, output_dim)
-            tgt_out = tgt_out.reshape(-1)
-
-            loss = self.criterion(output, tgt_out)
-            loss.backward()
-
-
-            # Chống bùng nổ gradient (Gradient Clipping)
-            nn.utils.clip_grad_norm_(self.model.parameters(), self.clip_grad_norm)
-
-            self.optimizer.step()
-
-            total_loss += loss.item()
-
-        return total_loss / len(dataloader)
-
-
-    def evaluate(self, dataloader):
-        self.model.eval()
-        total_loss = 0
-
-        with torch.no_grad():
-            for src, tgt in dataloader :
-                src = src.to(self.device)
-                tgt = tgt.to(self.device)
-
-
-                tgt_input = tgt[:, :-1]
-                tgt_out = tgt[:, 1:]
-
-                # Chú ý có thể thêm teacher_forcing_ratio trong tương lai nếu cần
-                output = self.model(
-                    src, 
-                    tgt_input
-                )
-
-                output_dim = output.shape[-1]
-                output = output.reshape(-1, output_dim)
-                tgt_out = tgt_out.reshape(-1)
-
-                loss = self.criterion(output, tgt_out)
-                total_loss += loss.item()
-
-
-        return total_loss / len(dataloader)
-
-
-    def save_checkpoint(
-        self,
-        checkpoint_filename: str,
-        cur_epoch: int,
-        train_loss: float,
-        val_loss: float,
-        train_bleu: float,
-        val_bleu: float
-    ) :
-        """
-        Lưu lại checkpoint khi huấn luyện, 
-        tách biệt thành safetensors, optimizer state và metadata đi kèm
-        """
-
-        os.makedirs(os.path.dirname(checkpoint_filename), exist_ok=True)
-
+    def save_checkpoint(self, checkpoint_filename, cur_epoch, train_loss, val_loss,
+                        train_bleu, val_bleu) -> None:
+        """Generic checkpoint; LSTMCheckpoint additionally bundles config/tokenizers."""
+        path = Path(checkpoint_filename)
+        path.parent.mkdir(parents=True, exist_ok=True)
         torch.save({
-            'model_state_dict': self.model.state_dict(),
-
-            'optimizer_state_dict': self.optimizer.state_dict(),
-
-            'cur_epoch': cur_epoch,
-
-            'train_loss': train_loss,
-            'val_loss': val_loss,
-
-            'train_bleu': train_bleu,
-            'val_bleu': val_bleu
-        }, checkpoint_filename)
-
+            "model_state_dict": self.model.state_dict(),
+            "optimizer_state_dict": self.optimizer.state_dict(),
+            "cur_epoch": cur_epoch, "train_loss": train_loss, "val_loss": val_loss,
+            "train_bleu": train_bleu, "val_bleu": val_bleu,
+        }, path)
 
     @classmethod
-    def load_checkpoint(
-        cls,
-        checkpoint_filename: str
-    ) :
-        # TODO
-        raise NotImplementedError("You must implement load_checkpoint method")
+    def load_checkpoint(cls, checkpoint_filename, *, model, optimizer, criterion,
+                        device="cpu", clip_grad_norm=1.0):
+        payload = torch.load(checkpoint_filename, map_location=device, weights_only=True)
+        model.to(device).load_state_dict(payload["model_state_dict"])
+        optimizer.load_state_dict(payload["optimizer_state_dict"])
+        trainer = cls(model, optimizer, criterion, device, clip_grad_norm)
+        metadata = {key: value for key, value in payload.items()
+                    if key not in ("model_state_dict", "optimizer_state_dict")}
+        return trainer, metadata
 
+    def save_model_safetensors(self, save_path) -> None:
+        from safetensors.torch import save_file
 
-    def save_model_safetensors(
-        self, 
-        save_path: str
-    ) :
-        """
-        Save model weights and architecture configuration as safetensors.
-        """
-
-        os.makedirs(os.path.dirname(save_path), exist_ok=True)
-
-        # Lấy state_dict của mô hình
-        state_dict = self.model.state_dict()
-
-        # Đảm bảo tất cả tensor đều nằm trên CPU và ở dạng contiguous (bắt buộc đối với safetensors)
-        cpu_state_dict = {
-            k: v.cpu().contiguous() 
-            for k, v in state_dict.items()
-        }
-
-        # Lưu file
-        save_file(
-            tensors=cpu_state_dict, 
-            filename=save_path
-        )
-
-        print(f"Đã lưu mô hình an toàn bằng safetensors tại: {save_path}")
-
+        path = Path(save_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        save_file({key: value.detach().cpu().contiguous()
+                   for key, value in self.model.state_dict().items()}, str(path))
 
     @classmethod
-    def load_model_safetensors(
-        cls,
-        model, 
-        load_path, 
-        device
-    ) :
-        # Load state_dict từ file safetensors
-        state_dict = load_file(load_path)
+    def load_model_safetensors(cls, model, load_path, device):
+        from safetensors.torch import load_file
 
-        # Đưa vào mô hình
-        model.load_state_dict(state_dict)
-        model.to(device)
-        model.eval()
-
-        print(f"Đã nạp trọng số thành công từ: {load_path}")
-        return model
+        model.load_state_dict(load_file(str(load_path), device="cpu"))
+        return model.to(device).eval()

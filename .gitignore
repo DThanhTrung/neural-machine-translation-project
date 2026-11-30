@@ -210,6 +210,7 @@ tempCodeRunnerFile.py
 .uv-cache/
 /artifacts/tokenizers/
 /artifacts/outputs/
+/artifacts/lstm*/
 
 # PyPI configuration file
 .pypirc
