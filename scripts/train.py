@@ -28,6 +28,7 @@ def main() :
     tokenizer = None
 
     # ... thêm vào trong tương lai
+    # Build loaders used for BLEU with return_tokens=True.
     # TODO
     train_loader, validation_loader, test_loader = None, None, None
 

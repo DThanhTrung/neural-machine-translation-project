@@ -3,8 +3,10 @@
 import argparse
 import json
 import random
-from dataclasses import asdict
+from contextlib import ExitStack
+from dataclasses import asdict, replace
 from pathlib import Path
+from time import perf_counter
 
 import torch
 import yaml
@@ -22,6 +24,7 @@ def _create_loader(data_dir, split, source_tokenizer, target_tokenizer, batch_si
     loader = create_dataloader(
         data_dir / split / f"{split}.en.txt", data_dir / split / f"{split}.vi.txt",
         source_tokenizer, target_tokenizer, batch_size=batch_size, shuffle=split == "train", seed=seed,
+        return_tokens=split != "train",
     )
     if limit is None:
         return loader
@@ -34,6 +37,36 @@ def _create_loader(data_dir, split, source_tokenizer, target_tokenizer, batch_si
     )
 
 
+def _dev_record(trainer, loader, target, epoch, *, train_loss=None):
+    dev_loss = trainer.evaluate(loader)
+    dev_bleu = evaluate_bleu_score(trainer.model, loader, target, trainer.device)
+    return {
+        "epoch": epoch, "train_loss": train_loss, "dev_loss": dev_loss, "dev_bleu": dev_bleu,
+        "phase": "resume_baseline" if train_loss is None else "train",
+    }
+
+
+def _selection_score(record, select_by):
+    if select_by == "dev_bleu":
+        return record["dev_bleu"], -record["dev_loss"]
+    return (-record["dev_loss"],)
+
+
+def _log_record(history, record, writer, learning_rate):
+    history.write(json.dumps(record) + "\n")
+    history.flush()
+    print(record, flush=True)
+    if writer is not None:
+        epoch = record["epoch"]
+        if record["train_loss"] is not None:
+            writer.add_scalar("loss/train", record["train_loss"], epoch)
+            writer.add_scalar("time/epoch_seconds", record["epoch_seconds"], epoch)
+        writer.add_scalar("loss/dev", record["dev_loss"], epoch)
+        writer.add_scalar("bleu/dev", record["dev_bleu"] * 100, epoch)
+        writer.add_scalar("lr", learning_rate, epoch)
+        writer.flush()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=Path("configs/lstm_config.yaml"))
@@ -42,12 +75,24 @@ def main() -> None:
     parser.add_argument("--run-dir", type=Path, default=Path("artifacts/lstm"))
     parser.add_argument("--device", default="auto")
     parser.add_argument("--threads", type=int, default=1)
-    for name in ("epochs", "batch-size", "embedding-dim", "hidden-dim", "max-decode-length",
+    parser.add_argument("--resume", type=Path, help="Resume at the epoch after this checkpoint.")
+    parser.add_argument("--select-by", choices=("dev_loss", "dev_bleu"), default="dev_loss")
+    parser.add_argument("--log-every", type=int, default=0, help="Print progress every N training batches.")
+    parser.add_argument("--tensorboard", action="store_true", help="Save TensorBoard events under the run directory.")
+    parser.add_argument("--epochs", type=int, help="Total epoch number to reach, including saved epochs.")
+    for name in ("batch-size", "embedding-dim", "hidden-dim", "max-decode-length",
                  "train-limit", "eval-limit"):
         parser.add_argument(f"--{name}", type=int)
     args = parser.parse_args()
     if args.threads < 1:
         parser.error("--threads must be positive.")
+    if args.log_every < 0:
+        parser.error("--log-every must be nonnegative.")
+    if args.tensorboard:
+        try:
+            from torch.utils.tensorboard import SummaryWriter
+        except ImportError as exc:
+            parser.error(f"--tensorboard requires the TensorBoard dependency: {exc}")
     torch.set_num_threads(args.threads)
     settings = yaml.safe_load(args.config.read_text(encoding="utf-8"))
     model_settings, training = settings["model"].copy(), settings["training"].copy()
@@ -63,61 +108,109 @@ def main() -> None:
     torch.manual_seed(training["seed"])
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu") if args.device == "auto" else torch.device(args.device)
 
-    source = TokenizerStorage.load(args.tokenizer_dir / "source.json")
-    target = TokenizerStorage.load(args.tokenizer_dir / "target.json")
-    config = LSTMConfig(
-        src_vocab_size=len(source), tgt_vocab_size=len(target), src_pad_id=source.pad_id,
-        tgt_pad_id=target.pad_id, bos_id=target.bos_id, eos_id=target.eos_id,
-        mask_id=target.mask_id, **model_settings,
-    )
+    resumed_epoch = 0
+    resume = None
+    if args.resume is not None:
+        output_files = ("last.pt", "best.pt", "history.jsonl", "run_config.json", "results.json")
+        if any((args.run_dir / name).exists() for name in output_files):
+            parser.error("--resume requires a new --run-dir to preserve prior results.")
+        resume = LSTMCheckpoint.load(args.resume, device)
+        if resume.optimizer_state is None or resume.epoch < 1:
+            parser.error("--resume requires a checkpoint with an optimizer and a completed epoch.")
+        resumed_epoch = resume.epoch
+        if training["epochs"] <= resumed_epoch:
+            parser.error(f"--epochs must exceed the saved epoch ({resumed_epoch}).")
+        model = resume.model
+        source, target = resume.source_tokenizer, resume.target_tokenizer
+        for name in ("embedding_dim", "hidden_dim"):
+            if getattr(args, name) not in (None, getattr(model.config, name)):
+                parser.error(f"Cannot change {name} when using --resume.")
+        if args.max_decode_length is not None:
+            model.config = replace(model.config, max_decode_length=args.max_decode_length)
+    else:
+        source = TokenizerStorage.load(args.tokenizer_dir / "source.json")
+        target = TokenizerStorage.load(args.tokenizer_dir / "target.json")
+        config = LSTMConfig(
+            src_vocab_size=len(source), tgt_vocab_size=len(target), src_pad_id=source.pad_id,
+            tgt_pad_id=target.pad_id, bos_id=target.bos_id, eos_id=target.eos_id,
+            mask_id=target.mask_id, **model_settings,
+        )
+        model = Seq2SeqLSTM(config).to(device)
     loaders = {
         split: _create_loader(args.data_dir, split, source, target, training["batch_size"],
-                              training["seed"], args.train_limit if split == "train" else args.eval_limit)
+                              training["seed"] + (resumed_epoch if split == "train" else 0),
+                              args.train_limit if split == "train" else args.eval_limit)
         for split in ("train", "dev", "test")
     }
-    model = Seq2SeqLSTM(config).to(device)
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=training["learning_rate"], weight_decay=training["weight_decay"]
     )
+    if resume is not None:
+        optimizer.load_state_dict(resume.optimizer_state)
+        group = optimizer.param_groups[0]
+        training.update(learning_rate=group["lr"], weight_decay=group["weight_decay"])
+        del resume
     trainer = Trainer(model, optimizer, torch.nn.CrossEntropyLoss(ignore_index=target.pad_id),
                       device, training["clip_grad_norm"])
     args.run_dir.mkdir(parents=True, exist_ok=True)
     run_settings = {
-        "model": asdict(config), "training": training,
+        "model": asdict(model.config), "training": training,
         "data_dir": str(args.data_dir), "device": str(device),
         "train_limit": args.train_limit, "eval_limit": args.eval_limit,
+        "resume_from": str(args.resume) if args.resume is not None else None,
+        "resumed_epoch": resumed_epoch, "select_by": args.select_by,
+        "bleu_reference": "original_target_tokens",
+        "tensorboard_dir": str(args.run_dir / "tensorboard") if args.tensorboard else None,
         "samples": {split: len(loader.dataset) for split, loader in loaders.items()},
     }
     (args.run_dir / "run_config.json").write_text(json.dumps(run_settings, indent=2) + "\n", encoding="utf-8")
     print(f"Device: {device}; samples: {run_settings['samples']}", flush=True)
-    best_loss = float("inf")
-    with (args.run_dir / "history.jsonl").open("w", encoding="utf-8") as history:
-        for epoch in range(1, training["epochs"] + 1):
-            train_loss = trainer.train_one_epoch(loaders["train"])
-            dev_loss = trainer.evaluate(loaders["dev"])
-            dev_bleu = evaluate_bleu_score(model, loaders["dev"], target, device)
-            record = {"epoch": epoch, "train_loss": train_loss, "dev_loss": dev_loss,
-                      "dev_bleu": dev_bleu}
-            history.write(json.dumps(record) + "\n")
-            history.flush()
-            print(record, flush=True)
+    if args.select_by == "dev_bleu" and args.eval_limit is not None:
+        print("Pilot only: dev BLEU checkpoint selection uses a limited evaluation set.", flush=True)
+    best_score = None
+    with ExitStack() as logs:
+        history = logs.enter_context((args.run_dir / "history.jsonl").open("w", encoding="utf-8"))
+        writer = None
+        if args.tensorboard:
+            writer = logs.enter_context(SummaryWriter(log_dir=str(args.run_dir / "tensorboard")))
+        if args.resume is not None:
+            print(f"Evaluating resumed epoch {resumed_epoch} on dev before training.", flush=True)
+            baseline = _dev_record(trainer, loaders["dev"], target, resumed_epoch)
+            _log_record(history, baseline, writer, optimizer.param_groups[0]["lr"])
+            best_score = _selection_score(baseline, args.select_by)
+            LSTMCheckpoint.save(args.run_dir / "best.pt", model, source, target,
+                                optimizer=optimizer, epoch=resumed_epoch)
+        for epoch in range(resumed_epoch + 1, training["epochs"] + 1):
+            started = perf_counter()
+            print(f"Training epoch {epoch}/{training['epochs']}", flush=True)
+            train_loss = trainer.train_one_epoch(loaders["train"], log_every=args.log_every)
+            print(f"Evaluating epoch {epoch} on dev.", flush=True)
+            record = _dev_record(trainer, loaders["dev"], target, epoch, train_loss=train_loss)
+            record["epoch_seconds"] = round(perf_counter() - started, 2)
+            _log_record(history, record, writer, optimizer.param_groups[0]["lr"])
             LSTMCheckpoint.save(args.run_dir / "last.pt", model, source, target,
                                 optimizer=optimizer, epoch=epoch)
-            if dev_loss < best_loss:
-                best_loss = dev_loss
+            score = _selection_score(record, args.select_by)
+            if best_score is None or score > best_score:
+                best_score = score
                 LSTMCheckpoint.save(args.run_dir / "best.pt", model, source, target,
                                     optimizer=optimizer, epoch=epoch)
-    # Test only after model selection; test never selects an epoch or builds vocab.
-    best = LSTMCheckpoint.load(args.run_dir / "best.pt", device)
-    trainer.model = best.model
-    results = {
-        "selected_epoch": best.epoch, "test_loss": trainer.evaluate(loaders["test"]),
-        "test_bleu": evaluate_bleu_score(best.model, loaders["test"], target, device),
-        "bleu_scale": "0-1 (existing project BLEU)",
-        "limited_run": args.train_limit is not None or args.eval_limit is not None,
-    }
-    (args.run_dir / "results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
-    print(results, flush=True)
+        # Test only after model selection; test never selects an epoch or builds vocab.
+        best = LSTMCheckpoint.load(args.run_dir / "best.pt", device)
+        print(f"Evaluating selected epoch {best.epoch} on test.", flush=True)
+        trainer.model = best.model
+        results = {
+            "selected_epoch": best.epoch, "test_loss": trainer.evaluate(loaders["test"]),
+            "test_bleu": evaluate_bleu_score(best.model, loaders["test"], target, device),
+            "bleu_scale": "0-1 (project BLEU)", "bleu_reference": "original_target_tokens",
+            "selected_by": args.select_by,
+            "limited_run": args.train_limit is not None or args.eval_limit is not None,
+        }
+        (args.run_dir / "results.json").write_text(json.dumps(results, indent=2) + "\n", encoding="utf-8")
+        if writer is not None:
+            writer.add_scalar("loss/test", results["test_loss"], best.epoch)
+            writer.add_scalar("bleu/test", results["test_bleu"] * 100, best.epoch)
+        print(results, flush=True)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """Shared batch-first training with a token-weighted validation loss."""
 
 from pathlib import Path
+from time import perf_counter
 
 import torch
 from torch import nn
@@ -18,18 +19,20 @@ class Trainer:
         self.device = torch.device(device)
         self.clip_grad_norm = clip_grad_norm
 
-    def train_one_epoch(self, dataloader) -> float:
-        return self._run_epoch(dataloader, training=True)
+    def train_one_epoch(self, dataloader, *, log_every: int = 0) -> float:
+        return self._run_epoch(dataloader, training=True, log_every=log_every)
 
     def evaluate(self, dataloader) -> float:
         return self._run_epoch(dataloader, training=False)
 
-    def _run_epoch(self, dataloader, *, training: bool) -> float:
+    def _run_epoch(self, dataloader, *, training: bool, log_every: int = 0) -> float:
         self.model.train(training)
         total_loss, total_tokens = 0.0, 0
         ignore_index = getattr(self.criterion, "ignore_index", -100)
+        total_batches = len(dataloader) if log_every else 0
+        start = perf_counter()
         with torch.set_grad_enabled(training):
-            for batch in dataloader:
+            for batch_number, batch in enumerate(dataloader, 1):
                 if isinstance(batch, dict):
                     src, tgt = batch["src"], batch["tgt"]
                 else:
@@ -52,6 +55,11 @@ class Trainer:
                     self.optimizer.step()
                 total_loss += loss.item() * token_count
                 total_tokens += token_count
+                if log_every and (batch_number % log_every == 0 or batch_number == total_batches):
+                    percent = 100 * batch_number / total_batches
+                    print(f"Train batch {batch_number}/{total_batches} ({percent:.1f}%); "
+                          f"mean loss={total_loss / total_tokens:.4f}; "
+                          f"elapsed={perf_counter() - start:.1f}s", flush=True)
         if total_tokens == 0:
             raise ValueError("DataLoader has no target tokens.")
         return total_loss / total_tokens

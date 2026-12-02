@@ -43,8 +43,10 @@ ids, attention = translator.generate_with_attention("I love learning .")
 `LSTMCheckpoint` đóng gói cấu hình, hai vocabulary, weights, epoch và optimizer
 state. Khôi phục bằng `LSTMCheckpoint.load(path, device)`, trả object có
 `model`, `source_tokenizer`, `target_tokenizer`, `epoch`, `optimizer_state`.
-Metrics batch dùng `scripts.utils.evaluate_bleu_score(..., tokenizer=target_tokenizer)`
-đã chuyển sang `decode()`; attention visualization vẫn nhận token list và matrix 2D.
+Để tính `scripts.utils.evaluate_bleu_score(..., tokenizer=target_tokenizer)`,
+tạo loader với `return_tokens=True`. Hàm dùng `decode()` cho dự đoán và lấy
+`batch["tgt_tokens"]` làm câu tham chiếu trước bước ánh xạ ID. Kết quả có
+thang 0–1. Attention visualization vẫn nhận token list và matrix 2D.
 
 ## Tokenizer chính thức (giai đoạn 1)
 

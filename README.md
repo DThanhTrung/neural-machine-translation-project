@@ -400,6 +400,10 @@ data/processed/
 Nếu đã có dữ liệu ở đường dẫn đích, dùng `--output-dir` để tạo ở thư mục mới.
 Với nhiều corpus, nhóm cần thống nhất và gộp dữ liệu theo từng split ở bước
 tiền xử lý. LSTM đọc ba split từ thư mục chỉ định bằng `--data-dir`.
+Nếu huấn luyện bằng PhoMT và đánh giá trên IWSLT15, cần loại các cặp PhoMT
+trùng với dev/test IWSLT15 trước khi chọn tập con train và xây tokenizer.
+ZIP release `0.0.1` có 1.122 cặp trùng với dev và 823 cặp trùng với test
+khi đối chiếu cả hai vế sau chuẩn hóa.
 
 ```bash
 python -m scripts.build_tokenizers --en-path data/processed/train/train.en.txt --vi-path data/processed/train/train.vi.txt
@@ -416,24 +420,40 @@ Lần chạy baseline IWSLT15 dùng 133.166 cặp train, 1.553 cặp dev và 1.2
 test. Xây tokenizer từ train đã chuẩn hóa như lệnh trên, rồi chạy:
 
 ```bash
-python -m scripts.train_lstm --data-dir data/processed --tokenizer-dir artifacts/tokenizers --run-dir artifacts/lstm-iwslt-baseline --device cpu --threads 2 --epochs 1 --batch-size 8 --embedding-dim 128 --hidden-dim 128 --max-decode-length 40
+python -m scripts.train_lstm --data-dir data/processed --tokenizer-dir artifacts/tokenizers --run-dir artifacts/lstm-iwslt-baseline --device cpu --threads 2 --epochs 1 --batch-size 8 --embedding-dim 128 --hidden-dim 128 --max-decode-length 40 --tensorboard
 ```
 
-Kết quả baseline với seed 42 là dev BLEU `0.11656` và test BLEU `0.12567`
-theo hàm BLEU hiện tại của nhóm (thang 0–1).
+Checkpoint baseline với seed 42 và giới hạn 40 token cho dev BLEU `0.11499`
+và test BLEU `0.12434` khi chấm lại bằng câu tham chiếu gốc. File kết quả
+lịch sử ghi `0.11656` và `0.12567` theo cách cũ, dùng tham chiếu decode từ ID.
 
 Output trong run-dir (gitignore):
 
 - `run_config.json`: cấu hình thực tế, đường dẫn và số mẫu sử dụng.
-- `history.jsonl`: train loss, dev loss và dev BLEU từng epoch.
+- `history.jsonl`: train loss, dev loss, dev BLEU và thời gian train/dev từng epoch.
 - `best.pt`: checkpoint có dev loss thấp nhất; `last.pt`: epoch cuối.
 - `results.json`: loss/BLEU test của best checkpoint, chỉ đánh giá sau chọn model.
+- `tensorboard/`: file `events.out.tfevents...` khi có `--tensorboard`. Giữ thư mục
+  này để chia sẻ log với giảng viên. Mở bằng `tensorboard --logdir <run-dir>/tensorboard`.
 
-BLEU hiện dùng API của nhóm, thang **0–1**, không phải SacreBLEU 0–100.
-Điểm từ hai cách tính không nên dùng thay thế nhau trong bảng so sánh.
+BLEU dùng các token tham chiếu gốc từ loader (`return_tokens=True`), trước khi
+ánh xạ từ ngoài vocabulary thành `<unk>`. JSON lưu thang **0–1** và
+`bleu_reference: "original_target_tokens"`; TensorBoard hiển thị BLEU trên
+thang **0–100**. So sánh các lượt chạy với cùng dữ liệu tham chiếu và cách tính.
 Checkpoint đóng gói vocabulary nên dịch không phụ thuộc JSON tokenizer nằm
-ngoài. Không ghép checkpoint với mapping đã xây lại. Optimizer state được lưu
-để có thể tiếp tục train bằng API; CLI hiện khởi tạo một run mới, chưa có `--resume`.
+ngoài. `--resume` khôi phục model, hai vocabulary và trạng thái AdamW từ
+checkpoint cuối epoch. Chỉ định một thư mục kết quả mới để giữ lịch sử cũ.
+
+Ví dụ tiếp tục từ `last.pt` ở cuối epoch 1, chạy thêm epoch 2 và 3:
+
+```bash
+python -m scripts.train_lstm --resume artifacts/lstm-iwslt-full-1ep-20261130/last.pt --data-dir data/processed --run-dir artifacts/lstm-iwslt-resume --epochs 3 --batch-size 8 --max-decode-length 60 --select-by dev_bleu --log-every 250 --device auto --tensorboard
+```
+
+`--epochs` là số thứ tự epoch cuối cùng. Khi resume, script chấm checkpoint
+đầu vào trên dev với cùng thiết lập giải mã, ghi thành dòng `resume_baseline`,
+rồi so với các epoch mới. `--select-by dev_bleu` chọn BLEU dev cao nhất và dùng
+dev loss để xử lý trường hợp bằng điểm. Checkpoint hiện nằm ở cuối epoch.
 
 ### Chạy kiểm tra nhanh bằng dữ liệu raw có sẵn
 
