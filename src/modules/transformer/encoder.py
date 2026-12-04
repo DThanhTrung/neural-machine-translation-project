@@ -53,4 +53,17 @@ class Encoder(nn.Module):
         self, source_vectors: Tensor, src_mask: Optional[Tensor] = None
     ) -> Tensor:
         """Mã hóa source thành tensor dạng ``(B, source_len, input_dim)``."""
-        raise NotImplementedError
+        x = source_vectors
+        for layer in self.layers:
+            attn_output = layer["self_attention"](
+                query_vectors=x,
+                key_vectors=x,
+                value_vectors=x,
+                padding_mask=src_mask,
+            )
+            x = layer["attention_norm"](x + layer["dropout"](attn_output))
+
+            ffn_output = layer["ffn"](x)
+            x = layer["ffn_norm"](x + ffn_output)
+
+        return x
