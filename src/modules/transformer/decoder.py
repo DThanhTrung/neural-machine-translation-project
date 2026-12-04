@@ -69,4 +69,25 @@ class Decoder(nn.Module):
             tgt_mask: Mask target của batch hiện tại.
             src_mask: Mask source dùng cho cross-attention.
         """
-        raise NotImplementedError
+        x = target_vectors
+        for layer in self.layers:
+            self_attn_output = layer["self_attention"](
+                query_vectors=x,
+                key_vectors=x,
+                value_vectors=x,
+                padding_mask=tgt_mask,
+            )
+            x = layer["self_attention_norm"](x + layer["dropout"](self_attn_output))
+
+            cross_attn_output = layer["cross_attention"](
+                query_vectors=x,
+                key_vectors=encoder_outputs,
+                value_vectors=encoder_outputs,
+                padding_mask=src_mask,
+            )
+            x = layer["cross_attention_norm"](x + layer["dropout"](cross_attn_output))
+
+            ffn_output = layer["ffn"](x)
+            x = layer["ffn_norm"](x + ffn_output)
+
+        return x
