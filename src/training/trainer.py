@@ -29,7 +29,7 @@ class Trainer :
         self.model.train()
         total_loss = 0.
 
-        for src, tgt in tqdm(dataloader) :
+        for src, tgt in dataloader :
             src = src.to(self.device)
             tgt = tgt.to(self.device)
 
