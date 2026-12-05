@@ -3,7 +3,7 @@ import torch.nn as nn
 from tqdm import tqdm
 
 import os
-from safetensors.tensorflow import save_file, load_file
+from safetensors.torch import save_file, load_file
 
 class Trainer :
     def __init__(
@@ -29,7 +29,7 @@ class Trainer :
         self.model.train()
         total_loss = 0.
 
-        for src, tgt in dataloader :
+        for src, tgt in tqdm(dataloader) :
             src = src.to(self.device)
             tgt = tgt.to(self.device)
 
@@ -98,16 +98,18 @@ class Trainer :
         checkpoint_filename: str,
         cur_epoch: int,
         train_loss: float,
-        val_loss: float,
-        train_bleu: float,
-        val_bleu: float
+        val_loss: float | None = None,
+        train_bleu: float | None = None,
+        val_bleu: float | None = None,
     ) :
         """
         Lưu lại checkpoint khi huấn luyện, 
         tách biệt thành safetensors, optimizer state và metadata đi kèm
         """
 
-        os.makedirs(os.path.dirname(checkpoint_filename), exist_ok=True)
+        checkpoint_dir = os.path.dirname(checkpoint_filename)
+        if checkpoint_dir:
+            os.makedirs(checkpoint_dir, exist_ok=True)
 
         torch.save({
             'model_state_dict': self.model.state_dict(),
@@ -141,7 +143,9 @@ class Trainer :
         Save model weights and architecture configuration as safetensors.
         """
 
-        os.makedirs(os.path.dirname(save_path), exist_ok=True)
+        save_dir = os.path.dirname(save_path)
+        if save_dir:
+            os.makedirs(save_dir, exist_ok=True)
 
         # Lấy state_dict của mô hình
         state_dict = self.model.state_dict()
