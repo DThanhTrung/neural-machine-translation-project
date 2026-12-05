@@ -8,6 +8,7 @@ from torch import Tensor, nn
 
 from .cross_attention import CrossAttention
 from .ffn import FFN
+from .positional_encoding import PositionalEncoding
 from .self_attention import SelfAttention
 
 
@@ -17,21 +18,32 @@ class Decoder(nn.Module):
     def __init__(
         self,
         input_dim: int,
+        target_vocab_size: int,
+        tgt_pad_id: int,
         attention_hidden_dim: int,
         ffn_hidden_dim: int,
         num_layers: int,
         dropout_p: float = 0.3,
+        max_len: int = 1024,
     ) -> None:
         """Khởi tạo các decoder layer.
 
         Args:
-            input_dim: Số chiều vector target.
+            input_dim: Số chiều embedding và vector target.
+            target_vocab_size: Số lượng token trong vocabulary target.
+            tgt_pad_id: ID của token padding target.
             attention_hidden_dim: Số chiều query/key.
             ffn_hidden_dim: Số chiều ẩn của FFN.
             num_layers: Số decoder layer.
             dropout_p: Xác suất dropout.
         """
         super().__init__()
+        self.embedding = nn.Embedding(
+            num_embeddings=target_vocab_size,
+            embedding_dim=input_dim,
+            padding_idx=tgt_pad_id,
+        )
+        self.positional_encoding = PositionalEncoding(input_dim, max_len)
         self.layers = nn.ModuleList(
             [
                 nn.ModuleDict(
@@ -56,7 +68,7 @@ class Decoder(nn.Module):
 
     def forward(
         self,
-        target_vectors: Tensor,
+        target_tokens: Tensor,
         encoder_outputs: Tensor,
         tgt_mask: Optional[Tensor] = None,
         src_mask: Optional[Tensor] = None,
@@ -64,12 +76,12 @@ class Decoder(nn.Module):
         """Giải mã target dựa trên target trước đó và output encoder.
 
         Args:
-            target_vectors: Vector target đầu vào decoder.
+            target_tokens: ID của các token target đầu vào decoder.
             encoder_outputs: Biểu diễn source do encoder tạo ra.
             tgt_mask: Mask target của batch hiện tại.
             src_mask: Mask source dùng cho cross-attention.
         """
-        x = target_vectors
+        x = self.positional_encoding(self.embedding(target_tokens))
         for layer in self.layers:
             self_attn_output = layer["self_attention"](
                 query_vectors=x,
