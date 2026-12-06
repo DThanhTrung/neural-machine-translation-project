@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import random
+import json
+import time
+from datetime import datetime, timezone
 from itertools import islice, zip_longest
 from pathlib import Path
 
@@ -23,6 +26,14 @@ from src.data import (
 from src.models import Transformers
 from src.training import Trainer
 from scripts.utils import evaluate_bleu_score
+
+
+def write_training_history(path: Path, history: dict) -> None:
+    temporary_path = path.with_suffix(path.suffix + ".tmp")
+    with temporary_path.open("w", encoding="utf-8") as history_file:
+        json.dump(history, history_file, ensure_ascii=False, indent=2)
+        history_file.write("\n")
+    temporary_path.replace(path)
 
 
 class LimitedBatches:
@@ -219,7 +230,7 @@ def main(
         input_dim=64,
         attention_hidden_dim=64,
         ffn_hidden_dim=128,
-        num_layers=2,
+        num_layers=5,
         dropout_p=0.1,
         tgt_vocab_size=target_tokenizer.vocab_size,
         max_len=1024,
@@ -233,6 +244,7 @@ def main(
 
     start_epoch = 0
     best_bleu = -1.0
+    best_val_loss = float("inf")
     best_epoch = 0
     best_model_state = None
     if resume_checkpoint is not None:
@@ -251,6 +263,9 @@ def main(
         start_epoch = int(checkpoint["cur_epoch"])
         best_epoch = start_epoch
         best_bleu = float(checkpoint.get("val_bleu") or -1.0)
+        saved_val_loss = checkpoint.get("val_loss")
+        if saved_val_loss is not None:
+            best_val_loss = float(saved_val_loss)
         best_model_state = {
             name: tensor.detach().cpu().clone()
             for name, tensor in model.state_dict().items()
@@ -271,8 +286,83 @@ def main(
     TokenizerStorage.save(source_tokenizer, output_dir / "source.json")
     TokenizerStorage.save(target_tokenizer, output_dir / "target.json")
 
+    history_path = output_dir / "training_history.json"
+    run_started_at = datetime.now(timezone.utc).isoformat()
+    history = {"format_version": 1, "metadata": {}, "epochs": []}
+    if resume_checkpoint is not None and history_path.is_file():
+        with history_path.open(encoding="utf-8") as history_file:
+            loaded_history = json.load(history_file)
+        if (
+            not isinstance(loaded_history, dict)
+            or loaded_history.get("format_version") != 1
+            or not isinstance(loaded_history.get("metadata"), dict)
+            or not isinstance(loaded_history.get("epochs"), list)
+        ):
+            raise ValueError(f"Invalid training history format: {history_path}")
+        history = loaded_history
+        history["epochs"] = [
+            record
+            for record in history["epochs"]
+            if int(record.get("epoch", 0)) <= start_epoch
+        ]
+        if (
+            history["epochs"]
+            and int(history["epochs"][-1].get("epoch", 0)) == start_epoch
+            and history["epochs"][-1].get("best_validation_loss") is not None
+        ):
+            best_val_loss = float(history["epochs"][-1]["best_validation_loss"])
+
+    elapsed_before_run = (
+        float(history["epochs"][-1].get("elapsed_seconds", 0.0))
+        if history["epochs"]
+        else 0.0
+    )
+    history["metadata"].update(
+        {
+            "created_at": history["metadata"].get("created_at", run_started_at),
+            "last_run_started_at": run_started_at,
+            "resumed_from": str(resume_checkpoint) if resume_checkpoint else None,
+            "device": str(device),
+            "gpu_name": torch.cuda.get_device_name(device) if device.type == "cuda" else None,
+            "model": "Transformers",
+            "model_dimensions": {
+                "input_dim": 64,
+                "attention_hidden_dim": 64,
+                "ffn_hidden_dim": 128,
+                "num_layers": 2,
+                "dropout": 0.1,
+                "max_len": 1024,
+                "source_vocab_size": source_tokenizer.vocab_size,
+                "target_vocab_size": target_tokenizer.vocab_size,
+            },
+            "train_data_dir": str(train_data_dir),
+            "validation_data_dir": str(val_data_dir),
+            "train_samples": len(train_loader.dataset),
+            "validation_samples": len(validation_loader.dataset),
+            "batch_size": batch_size,
+            "train_batches_per_epoch": selected_batches,
+            "validation_batches": len(validation_loader),
+            "configured_epochs": epochs,
+            "patience": patience,
+            "early_stopping_metric": "validation_loss",
+            "checkpoint_selection_metric": "validation_bleu",
+            "initial_learning_rate": optimizer.param_groups[0]["lr"],
+            "weight_decay": 0.01,
+            "gradient_clip_norm": 1.0,
+            "train_loss_aggregation": "arithmetic mean of batch losses",
+            "validation_loss_aggregation": "arithmetic mean of batch losses",
+            "bleu_interval_epochs": 10,
+            "bleu_first_epoch": 1,
+        }
+    )
+    write_training_history(history_path, history)
+    history_records_before_run = len(history["epochs"])
+    run_started_clock = time.perf_counter()
+
     epochs_without_improvement = 0
+    stopped_early = False
     for epoch in trange(start_epoch, epochs, desc="Training"):
+        epoch_started_clock = time.perf_counter()
         if (
             not full_data
             and resample_every > 0
@@ -296,36 +386,82 @@ def main(
             else LimitedBatches(train_loader, batches_per_epoch)
         )
         train_loss = trainer.train_one_epoch(epoch_loader)
-        validation_bleu = evaluate_bleu_score(
-            model, validation_loader, target_tokenizer, device
-        )
-        print(
-            f"epoch {epoch + 1}/{epochs} - train loss: {train_loss:.4f}; "
-            f"validation BLEU: {validation_bleu * 100:.2f}"
-        )
+        val_loss = trainer.evaluate(validation_loader)
 
-        if validation_bleu > best_bleu:
-            best_bleu = validation_bleu
-            best_epoch = epoch + 1
+        if val_loss < best_val_loss:
+            best_val_loss = val_loss
             epochs_without_improvement = 0
-            best_model_state = {
-                name: tensor.detach().cpu().clone()
-                for name, tensor in model.state_dict().items()
-            }
-            trainer.save_checkpoint(
-                str(output_dir / "best.pt"),
-                cur_epoch=best_epoch,
-                train_loss=train_loss,
-                val_bleu=best_bleu,
-            )
+            val_loss_improved = True
         else:
             epochs_without_improvement += 1
+            val_loss_improved = False
 
-        if epochs_without_improvement >= patience:
-            print(
-                f"Early stopping after {epoch + 1} epochs; validation BLEU did not "
-            f"improve for {patience} consecutive epochs."
+        validation_bleu = None
+        bleu_improved = False
+        if epoch % 10 == 0 :
+            validation_bleu = evaluate_bleu_score(
+                model, validation_loader, target_tokenizer, device
             )
+            print(
+                f"epoch {epoch + 1}/{epochs} - train loss: {train_loss:.4f}; "
+                f"validation loss: {val_loss:.4f}; "
+                f"validation BLEU: {validation_bleu * 100:.2f}"
+            )
+
+            if validation_bleu > best_bleu:
+                best_bleu = validation_bleu
+                best_epoch = epoch + 1
+                bleu_improved = True
+                best_model_state = {
+                    name: tensor.detach().cpu().clone()
+                    for name, tensor in model.state_dict().items()
+                }
+                trainer.save_checkpoint(
+                    str(output_dir / "best.pt"),
+                    cur_epoch=best_epoch,
+                    train_loss=train_loss,
+                    val_loss=val_loss,
+                    val_bleu=best_bleu,
+                )
+        else:
+            print(
+                f"epoch {epoch + 1}/{epochs} - train loss: {train_loss:.4f}; "
+                f"validation loss: {val_loss:.4f}"
+            )
+
+        should_stop = epochs_without_improvement >= patience
+        history["epochs"].append(
+            {
+                "epoch": epoch + 1,
+                "train_loss": train_loss,
+                "validation_loss": val_loss,
+                "validation_bleu": validation_bleu,
+                "bleu_evaluated": validation_bleu is not None,
+                "learning_rate": optimizer.param_groups[0]["lr"],
+                "train_batches": len(epoch_loader),
+                "validation_batches": len(validation_loader),
+                "train_samples": len(train_loader.dataset),
+                "validation_samples": len(validation_loader.dataset),
+                "epoch_seconds": time.perf_counter() - epoch_started_clock,
+                "elapsed_seconds": elapsed_before_run + time.perf_counter() - run_started_clock,
+                "validation_loss_improved": val_loss_improved,
+                "bleu_improved": bleu_improved,
+                "best_validation_loss": best_val_loss,
+                "best_validation_bleu": best_bleu if best_bleu >= 0 else None,
+                "best_bleu_epoch": best_epoch if best_epoch > 0 else None,
+                "epochs_without_validation_loss_improvement": epochs_without_improvement,
+                "early_stopped": should_stop,
+            }
+        )
+        history["metadata"]["last_updated_at"] = datetime.now(timezone.utc).isoformat()
+        write_training_history(history_path, history)
+
+        if should_stop:
+            print(
+                f"Early stopping after {epoch + 1} epochs; validation loss did not "
+                f"decrease for {patience} consecutive epochs."
+            )
+            stopped_early = True
             break
 
     if best_model_state is None:
@@ -333,6 +469,17 @@ def main(
     model.load_state_dict(best_model_state)
     print(f"Best epoch: {best_epoch}; best validation BLEU: {best_bleu * 100:.2f}")
     trainer.save_model_safetensors(str(output_dir / "model.safetensors"))
+    history["metadata"].update(
+        {
+            "finished_at": datetime.now(timezone.utc).isoformat(),
+            "epochs_completed_this_run": len(history["epochs"]) - history_records_before_run,
+            "stopped_early": stopped_early,
+            "best_bleu_epoch": best_epoch,
+            "best_validation_bleu": best_bleu if best_bleu >= 0 else None,
+            "best_validation_loss": best_val_loss,
+        }
+    )
+    write_training_history(history_path, history)
 
 
 if __name__ == "__main__":
