@@ -3,26 +3,25 @@ from src.evaluation import calculate_bleu
 import torch
 
 def evaluate_bleu_score(model, dataloader, tokenizer, device):
-    """Hàm chạy riêng để tính BLEU trên toàn bộ tập dữ liệu"""
+    """Calculate corpus BLEU using autoregressive predictions on a dataset."""
     model.eval()
     all_preds = []
     all_refs = []
 
     with torch.no_grad():
-        for src, tgt in dataloader :
+        for src, tgt in dataloader:
             src = src.to(device)
             tgt = tgt.to(device)
 
-            # sinh câu dự đoán
-            pred_ids, attn_matrix = model.generate(src) # Giả định mô hình có hàm generate
+            pred_ids = model.generate(
+                src,
+                bos_id=tokenizer.bos_id,
+                eos_id=tokenizer.eos_id,
+            )
 
-            # decode từ ID sang text và split theo dấu cách
-            for pred_ids, tgt_ids in zip(pred_ids, tgt):
-                pred_text = tokenizer.indices_to_text(pred_ids)
-                ref_text = tokenizer.indices_to_text(tgt_ids)
-
-                all_preds.append(pred_text.split())
-                all_refs.append(ref_text.split())
+            for prediction, reference in zip(pred_ids, tgt):
+                all_preds.append(tokenizer.decode_tokens(prediction))
+                all_refs.append(tokenizer.decode_tokens(reference))
 
 
     bleu_score = calculate_bleu(all_preds, all_refs)
