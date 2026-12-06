@@ -1,6 +1,7 @@
 import torch
 import torch.nn as nn
 from tqdm import tqdm
+from itertools import islice
 
 import os
 from safetensors.torch import save_file, load_file
@@ -25,11 +26,18 @@ class Trainer :
     def train_one_epoch(
         self, 
         dataloader,
+        max_batches: int | None = None,
     ) :
+        if max_batches is not None and max_batches < 1:
+            raise ValueError("max_batches must be positive when provided.")
+
         self.model.train()
         total_loss = 0.
+        batches_seen = 0
+        batches = dataloader if max_batches is None else islice(dataloader, max_batches)
 
-        for src, tgt in dataloader :
+        for src, tgt in batches :
+            batches_seen += 1
             src = src.to(self.device)
             tgt = tgt.to(self.device)
 
@@ -60,7 +68,9 @@ class Trainer :
 
             total_loss += loss.item()
 
-        return total_loss / len(dataloader)
+        if batches_seen == 0:
+            raise ValueError("Cannot train on an empty dataloader.")
+        return total_loss / batches_seen
 
 
     def evaluate(self, dataloader):
