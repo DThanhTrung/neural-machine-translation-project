@@ -44,6 +44,8 @@ class Trainer :
                 tgt_input
             )
 
+            tgt_out = tgt_out[:, :output.size(1)]
+
             # output shape: [batch_size, tgt_len - 1, vocab_size]
             output_dim = output.shape[-1]
             output = output.reshape(-1, output_dim)
@@ -81,6 +83,8 @@ class Trainer :
                     src, 
                     tgt_input
                 )
+
+                tgt_out = tgt_out[:, :output.size(1)]
 
                 output_dim = output.shape[-1]
                 output = output.reshape(-1, output_dim)

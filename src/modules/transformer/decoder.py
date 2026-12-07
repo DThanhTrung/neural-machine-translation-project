@@ -81,6 +81,13 @@ class Decoder(nn.Module):
             tgt_mask: Mask target của batch hiện tại.
             src_mask: Mask source dùng cho cross-attention.
         """
+        max_len = self.positional_encoding.encoding.shape[1]
+        target_tokens = target_tokens[:, :max_len]
+        if tgt_mask is not None:
+            tgt_mask = tgt_mask[..., :max_len]
+        if src_mask is not None:
+            src_mask = src_mask[..., :encoder_outputs.size(1)]
+
         x = self.positional_encoding(self.embedding(target_tokens))
         for layer in self.layers:
             self_attn_output = layer["self_attention"](

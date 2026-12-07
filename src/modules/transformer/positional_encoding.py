@@ -43,12 +43,9 @@ class PositionalEncoding(nn.Module):
     def forward(self, vectors: Tensor) -> Tensor:
         """Cộng mã hóa vị trí vào vectors dạng ``(B, L, input_dim)``."""
 
-        batch_size, seq_len, input_dim = vectors.shape
-
-        if seq_len > self.encoding.shape[1]:
-            raise ValueError(
-                f"Độ dài câu {seq_len} vượt quá max_len={self.encoding.shape[1]}"
-            )
+        max_len = self.encoding.shape[1]
+        vectors = vectors[:, :max_len, :]
+        _, seq_len, _ = vectors.shape
 
         # Chỉ lấy những vị trí tương ứng với độ dài L, thay vì toàn bộ ma trận
         positional_embeddings = self.encoding[
