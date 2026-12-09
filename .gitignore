@@ -224,3 +224,6 @@ __marimo__/
 
 # Bỏ qua thư mục data
 data/
+
+# Bỏ qua model
+demo/best_model/
