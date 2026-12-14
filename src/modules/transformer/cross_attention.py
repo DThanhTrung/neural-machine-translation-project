@@ -49,7 +49,9 @@ class CrossAttention(nn.Module):
         key_vectors: Tensor,
         value_vectors: Tensor,
         padding_mask: Optional[Tensor] = None,
-    ) -> Tensor:
+        *,
+        return_attention: bool = False,
+    ) -> Tensor | tuple[Tensor, Tensor]:
         """Nhận query decoder và key/value encoder, trả output cùng chiều query.
 
         Args:
@@ -79,4 +81,7 @@ class CrossAttention(nn.Module):
             dim=-1
         )
 
-        return attn_weights @ V
+        output = attn_weights @ V
+        if return_attention:
+            return output, attn_weights
+        return output

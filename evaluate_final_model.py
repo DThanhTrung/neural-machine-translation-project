@@ -6,22 +6,22 @@ from itertools import zip_longest
 from pathlib import Path
 
 import torch
+import matplotlib.pyplot as plt
 from safetensors.torch import load_file
 
 from src.data import TokenizerStorage, create_dataloader
 from src.evaluation import calculate_bleu
 from src.models import Transformers
 
-
 # Thư mục phải chứa model.safetensors, source.json và target.json.
 # Ví dụ này dùng checkpoint có sẵn trong workspace.
-MODEL_DIR = Path("best_models/results/checkpoints_14/transformer_smoke")
+MODEL_DIR = Path("checkpoints/checkpoint_200_epochs")
 
 # Chọn đúng tập dữ liệu mà model được huấn luyện trên.
 DATA_DIR = Path("data/processed/IWSLT")
 BATCH_SIZE = 16
 MAX_GENERATION_LEN = 128
-RANDOM_SAMPLE_COUNT = 8
+RANDOM_SAMPLE_COUNT = 3
 RANDOM_SEED = 42
 
 # Có thể thêm câu tiếng Anh đã được chuẩn hóa giống dữ liệu train.
@@ -95,7 +95,9 @@ def translate_sentence(
     source_tokenizer,
     target_tokenizer,
     device: torch.device,
-) -> str:
+    *,
+    return_attentions: bool = False,
+) -> str | tuple[str, dict[str, torch.Tensor], list[str], list[str]]:
     """Tokenize câu tiếng Anh, sinh câu tiếng Việt và giải mã kết quả."""
     source_ids = source_tokenizer.encode(sentence)
 
@@ -109,14 +111,62 @@ def translate_sentence(
     ).unsqueeze(0)
 
     with torch.inference_mode():
-        prediction_ids = model.generate(
+        generation_result = model.generate(
             source_tensor,
             bos_id=target_tokenizer.bos_id,
             eos_id=target_tokenizer.eos_id,
             max_len=MAX_GENERATION_LEN,
+            return_attentions=return_attentions,
         )
 
+    if return_attentions:
+        prediction_ids, attentions = generation_result
+        predicted_tokens = []
+        for token_id in prediction_ids[0, 1:].tolist():
+            token = target_tokenizer.vocabulary.id_to_token(token_id)
+            predicted_tokens.append(token)
+            if token_id == target_tokenizer.eos_id:
+                break
+        return (
+            target_tokenizer.decode(prediction_ids[0]),
+            attentions,
+            source_tokenizer.tokenize(sentence),
+            predicted_tokens,
+        )
+
+    prediction_ids = generation_result
     return target_tokenizer.decode(prediction_ids[0])
+
+
+def visualize_generation_attentions(
+    source_tokens: list[str],
+    predicted_tokens: list[str],
+    attentions: dict[str, torch.Tensor],
+) -> None:
+    """Chỉ vẽ ma trận cross-attention của decoder ở tầng cuối."""
+    cross = attentions["cross_attention"][0].detach().cpu().numpy()
+    source_length = cross.shape[1]
+    target_length = min(len(predicted_tokens), cross.shape[0])
+    source_tokens = source_tokens[:source_length]
+    predicted_tokens = predicted_tokens[:target_length]
+    cross = cross[:target_length, :source_length]
+
+    figure, axis = plt.subplots(figsize=(10, 7))
+    image = axis.imshow(cross, aspect="auto", cmap="viridis")
+    axis.set(
+        title="Decoder → Encoder: cross-attention tầng cuối",
+        xlabel="Token nguồn được chú ý",
+        ylabel="Token đích truy vấn",
+        xticks=range(len(source_tokens)),
+        yticks=range(len(predicted_tokens)),
+        xticklabels=source_tokens,
+        yticklabels=predicted_tokens,
+    )
+    axis.tick_params(axis="x", labelrotation=60)
+    figure.colorbar(image, ax=axis, fraction=0.046, pad=0.04)
+
+    figure.tight_layout()
+    plt.show()
 
 
 def main() -> None:
@@ -128,12 +178,9 @@ def main() -> None:
         if not path.is_file():
             raise FileNotFoundError(f"Không tìm thấy file cần thiết: {path}")
 
-    # 1. Chọn GPU nếu có, nếu không thì chạy trên CPU.
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Thiết bị: {device}")
 
-    # 2. Load đúng tokenizer đã được dùng khi huấn luyện.
-    # Không tạo lại vocabulary cho test/inference.
     source_tokenizer = TokenizerStorage.load(source_tokenizer_path)
     target_tokenizer = TokenizerStorage.load(target_tokenizer_path)
 
@@ -211,7 +258,7 @@ def main() -> None:
 
     # 6. Lấy một số cặp câu ngẫu nhiên trong test set để xem bản dịch.
     test_pairs = read_test_pairs(test_source_path, test_target_path)
-    rng = random.Random(RANDOM_SEED)
+    rng = random.Random()
     random_pairs = rng.sample(
         test_pairs,
         k=min(RANDOM_SAMPLE_COUNT, len(test_pairs)),
@@ -221,33 +268,57 @@ def main() -> None:
     print("Một số câu lấy ngẫu nhiên từ test set:")
 
     for index, (english, reference_vietnamese) in enumerate(random_pairs, start=1):
-        prediction_vietnamese = translate_sentence(
+        (
+            prediction_vietnamese,
+            attentions,
+            source_tokens,
+            predicted_tokens,
+        ) = translate_sentence(
             model,
             english,
             source_tokenizer,
             target_tokenizer,
             device,
+            return_attentions=True,
         )
 
         print(f"\n[{index}] EN:   {english}")
         print(f"    VI thật: {reference_vietnamese}")
         print(f"    VI dịch: {prediction_vietnamese}")
 
+        visualize_generation_attentions(
+            source_tokens,
+            predicted_tokens,
+            attentions,
+        )
+
     # 7. Dịch thêm các câu tiếng Anh tự nhập, nếu có.
     if EXTRA_SENTENCES:
         print()
         print("Dịch câu tự nhập:")
 
-        for sentence in EXTRA_SENTENCES:
-            translation = translate_sentence(
+        for index, sentence in enumerate(EXTRA_SENTENCES, start=1):
+            (
+                translation,
+                attentions,
+                source_tokens,
+                predicted_tokens,
+            ) = translate_sentence(
                 model,
                 sentence,
                 source_tokenizer,
                 target_tokenizer,
                 device,
+                return_attentions=True,
             )
             print(f"\nEN: {sentence}")
             print(f"VI: {translation}")
+
+            visualize_generation_attentions(
+                source_tokens,
+                predicted_tokens,
+                attentions,
+            )
 
 
 if __name__ == "__main__":

@@ -329,7 +329,7 @@ def main(
                 "input_dim": 64,
                 "attention_hidden_dim": 64,
                 "ffn_hidden_dim": 128,
-                "num_layers": 2,
+                "num_layers": 5,
                 "dropout": 0.1,
                 "max_len": 1024,
                 "source_vocab_size": source_tokenizer.vocab_size,

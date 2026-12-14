@@ -72,7 +72,9 @@ class Decoder(nn.Module):
         encoder_outputs: Tensor,
         tgt_mask: Optional[Tensor] = None,
         src_mask: Optional[Tensor] = None,
-    ) -> Tensor:
+        *,
+        return_attention: bool = False,
+    ) -> Tensor | tuple[Tensor, Tensor, Tensor]:
         """Giải mã target dựa trên target trước đó và output encoder.
 
         Args:
@@ -89,24 +91,41 @@ class Decoder(nn.Module):
             src_mask = src_mask[..., :encoder_outputs.size(1)]
 
         x = self.positional_encoding(self.embedding(target_tokens))
-        for layer in self.layers:
-            self_attn_output = layer["self_attention"](
+        final_self_attention = None
+        final_cross_attention = None
+        for layer_index, layer in enumerate(self.layers):
+            is_final_layer = layer_index == len(self.layers) - 1
+            self_attention_result = layer["self_attention"](
                 query_vectors=x,
                 key_vectors=x,
                 value_vectors=x,
                 padding_mask=tgt_mask,
+                return_attention=return_attention and is_final_layer,
             )
+            if return_attention and is_final_layer:
+                self_attn_output, final_self_attention = self_attention_result
+            else:
+                self_attn_output = self_attention_result
             x = layer["self_attention_norm"](x + layer["dropout"](self_attn_output))
 
-            cross_attn_output = layer["cross_attention"](
+            cross_attention_result = layer["cross_attention"](
                 query_vectors=x,
                 key_vectors=encoder_outputs,
                 value_vectors=encoder_outputs,
                 padding_mask=src_mask,
+                return_attention=return_attention and is_final_layer,
             )
+            if return_attention and is_final_layer:
+                cross_attn_output, final_cross_attention = cross_attention_result
+            else:
+                cross_attn_output = cross_attention_result
             x = layer["cross_attention_norm"](x + layer["dropout"](cross_attn_output))
 
             ffn_output = layer["ffn"](x)
             x = layer["ffn_norm"](x + ffn_output)
 
+        if return_attention:
+            if final_self_attention is None or final_cross_attention is None:
+                raise RuntimeError("Decoder không có layer để lấy attention.")
+            return x, final_self_attention, final_cross_attention
         return x
