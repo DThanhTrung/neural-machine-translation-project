@@ -1,0 +1,614 @@
+% !TeX program = pdflatex
+\documentclass[10pt,aspectratio=169]{beamer}
+\usepackage{iftex}
+\ifPDFTeX
+  \usepackage[T5]{fontenc}
+  \usepackage[utf8]{inputenc}
+  \usepackage{lmodern}
+\else
+  \usepackage{fontspec}
+  \setsansfont{texgyreheros}[Extension=.otf,UprightFont=*-regular,
+    BoldFont=*-bold,ItalicFont=*-italic,BoldItalicFont=*-bolditalic]
+\fi
+
+% ===== PRESENTATION METADATA =====
+\newcommand{\CourseName}{BÁO CÁO PROJECT}
+\newcommand{\ProjectTitle}{Dịch máy Anh--Việt}
+\newcommand{\ProjectSubtitle}{Seq2Seq LSTM với Attention và Transformer}
+\newcommand{\TeamMembers}{Nguyễn Văn Vũ, Đỗ Thành Trung, Phạm Hồ Gia Huy}
+\newcommand{\PresentationDate}{Tháng 12 năm 2026}
+\newcommand{\InstituteName}{VNU-UET · Viện Trí tuệ nhân tạo}
+
+% ===== BEAMER THEME & STYLING =====
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage{graphicx,booktabs,tabularx,array,amsmath,amssymb}
+\graphicspath{{img/}{silde/img/}}
+
+\definecolor{Navy}{HTML}{00346F}
+\definecolor{DeepNavy}{HTML}{002C6B}
+\definecolor{TitleNavy}{HTML}{253E6C}
+\definecolor{AccentRed}{HTML}{FF544F}
+\definecolor{AccentBlue}{HTML}{538CD5}
+\definecolor{PaleBlue}{HTML}{EEF4FA}
+\definecolor{Muted}{HTML}{586879}
+\definecolor{Teal}{HTML}{0097A7}
+
+\setbeamercolor{normal text}{fg=black,bg=white}
+\setbeamercolor{structure}{fg=Navy}
+\setbeamercolor{frametitle}{fg=black,bg=white}
+\setbeamercolor{footline}{fg=white,bg=Navy}
+\setbeamercolor{block title}{fg=Navy,bg=PaleBlue}
+\setbeamercolor{block body}{fg=black,bg=PaleBlue}
+\setbeamerfont{normal text}{size=\fontsize{9.2}{11.5}\selectfont}
+\setbeamerfont{block title}{size=\small,series=\bfseries}
+\setbeamerfont{block body}{size=\scriptsize}
+\setbeamerfont{footline}{size=\fontsize{6.3}{7}\selectfont,series=\bfseries}
+\setbeamersize{text margin left=7mm,text margin right=7mm}
+\setbeamertemplate{navigation symbols}{}
+\setbeamertemplate{itemize item}{\raisebox{0.15ex}{\scriptsize\textbullet}}
+\setbeamertemplate{itemize subitem}{\scriptsize$\circ$}
+\setbeamercolor{itemize item}{fg=Navy}
+\setbeamercolor{itemize subitem}{fg=Navy}
+\setbeamertemplate{enumerate items}[default]
+\setbeamertemplate{blocks}[rounded][shadow=false]
+
+\newcommand{\sectionindex}{01}
+\newif\ifcoverpage
+\coverpagefalse
+
+\newcommand{\headerlogos}{%
+  \includegraphics[height=7.2mm]{logo_uet.png}\hspace{1.5mm}%
+  \includegraphics[height=7.2mm]{logo_ai.png}}
+
+\setbeamertemplate{background}{%
+  \begin{tikzpicture}[remember picture,overlay]
+    \ifcoverpage
+      \node[anchor=north west,inner sep=0pt] at ([xshift=6mm,yshift=-4mm]current page.north west)
+        {\headerlogos\hspace{3mm}\textcolor{DeepNavy}{\bfseries\fontsize{8.5}{10}\selectfont VNU-UET \textbar\ Institute of Artificial Intelligence}};
+    \else
+      \node[anchor=north east,inner sep=0pt] at ([xshift=-5mm,yshift=-3mm]current page.north east) {\headerlogos};
+    \fi
+  \end{tikzpicture}}
+
+\setbeamertemplate{frametitle}{%
+  \vskip1mm
+  \begin{tikzpicture}
+    \path[use as bounding box] (0,0) rectangle (\textwidth,11.5mm);
+    \node[anchor=west,inner sep=0pt,font=\bfseries\fontsize{10.5}{12.5}\selectfont,text=Navy] at (0,7mm) {\sectionindex};
+    \draw[AccentRed,line width=1.1pt] (7.5mm,6mm)--(7.5mm,10.5mm);
+    \draw[AccentBlue,line width=1.1pt] (7.5mm,0.8mm)--(7.5mm,6mm);
+    \node[anchor=west,inner sep=0pt,font=\bfseries\fontsize{11.5}{13.5}\selectfont,text=DeepNavy] at (9.5mm,7.5mm) {\insertframetitle};
+    \node[anchor=west,inner sep=0pt,text=Muted,font=\itshape\fontsize{8}{10}\selectfont] at (9.5mm,2.4mm) {\insertframesubtitle};
+  \end{tikzpicture}}
+
+\setbeamertemplate{footline}{%
+  \begin{beamercolorbox}[wd=\paperwidth,ht=2.8mm,dp=1mm,leftskip=4mm,rightskip=4mm]{footline}
+    \usebeamerfont{footline}\InstituteName\hfill\insertframenumber\,/\,\inserttotalframenumber
+  \end{beamercolorbox}}
+
+\newcommand{\source}[1]{\par\vspace{0.6mm}{\fontsize{6.2}{7.5}\selectfont\color{Muted}Nguồn: #1.\par}}
+\newcommand{\fignote}[1]{\par\vspace{0.6mm}{\fontsize{6.2}{7.5}\selectfont\color{Muted}#1.\par}}
+\newcommand{\takeaway}[1]{\par\vspace{0.8mm}%
+  \begingroup\setlength{\fboxsep}{1.2mm}\colorbox{PaleBlue}{%
+    \parbox{\dimexpr\linewidth-2.4mm\relax}{\fontsize{8}{9.6}\selectfont\color{Navy}#1}}\endgroup\par}
+
+\newcommand{\notebook}{%
+  \begin{tikzpicture}[x=1mm,y=1mm]
+    \fill[AccentBlue!20,rounded corners=2mm] (1,-1) rectangle (31,34);
+    \fill[Navy,rounded corners=2mm] (0,0) rectangle (30,35);
+    \fill[white] (4,3) rectangle (27,32);
+    \fill[Teal] (1,0) rectangle (5,35);
+    \foreach \y in {10,15,20,25}{\draw[AccentBlue!45,line width=0.5pt] (9,\y)--(23,\y);}
+    \fill[AccentRed] (20,0)--(20,-6)--(22,-4)--(24,-6)--(24,0)--cycle;
+    \begin{scope}[shift={(5,42)},rotate=-8]
+      \fill[orange!85!yellow,rounded corners=0.5mm] (0,0) rectangle (29,2.5);
+      \fill[AccentRed] (-3,0) rectangle (0,2.5);
+      \fill[Muted] (29,0)--(32,1.25)--(29,2.5)--cycle;
+    \end{scope}
+  \end{tikzpicture}}
+
+\pdfstringdefDisableCommands{\def\\{ }}
+\hypersetup{colorlinks=true,urlcolor=Navy,linkcolor=Navy}
+
+\title[Dịch máy Anh--Việt]{\ProjectTitle}
+\subtitle{\ProjectSubtitle}
+\author{\TeamMembers}
+\institute{\InstituteName}
+\date{\PresentationDate}
+
+
+\tikzset{nmtbox/.style={draw=Navy!35,fill=PaleBlue,rounded corners=2mm,
+  align=center,font=\small,minimum height=11mm,inner sep=2mm},
+  nmtarrow/.style={-{Stealth[length=2mm]},thick,Navy}}
+\newcommand{\sectionstart}[2]{\renewcommand{\sectionindex}{#1}\section{#2}}
+% Build: pdflatex -interaction=nonstopmode -halt-on-error silde.tex (2 lần).
+\begin{document}
+\coverpagetrue
+\begin{frame}
+  \vspace{8mm}
+  {\color{AccentRed}\bfseries\CourseName}\par
+  \vspace{3mm}
+  {\color{TitleNavy}\bfseries\fontsize{26}{30}\selectfont\ProjectTitle\par}
+  \vspace{2mm}
+  {\color{Muted}\fontsize{13}{16}\selectfont\ProjectSubtitle\par}
+  \vspace{3mm}
+  {\color{AccentRed}\rule{\linewidth}{0.8pt}}\par
+  \vspace{3mm}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.45\textwidth}
+      \textbf{Mục tiêu}\par\medskip
+      Tự cài đặt hai mô hình Seq2Seq LSTM\\
+      (có Attention) và Transformer từ đầu\\
+      để so sánh chất lượng dịch Anh--Việt.
+    \end{column}
+    \begin{column}{0.52\textwidth}
+      \textbf{Thành viên}\par\medskip
+      {\small\TeamMembers}\par\medskip
+      {\color{Muted}\small\PresentationDate}
+    \end{column}
+  \end{columns}
+\end{frame}
+\coverpagefalse
+
+\renewcommand{\sectionindex}{00}
+\begin{frame}{Nội dung trình bày}
+  \framesubtitle{Tổng quan các nội dung chính trong báo cáo}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \begin{enumerate}
+        \setlength{\itemsep}{5mm}
+        \item Phát biểu bài toán
+        \item Bộ dữ liệu
+        \item Pipeline huấn luyện
+        \item Kiến trúc mô hình
+      \end{enumerate}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{enumerate}\setcounter{enumi}{4}
+        \setlength{\itemsep}{5mm}
+        \item Kết quả thực nghiệm
+        \item Nhận xét
+        \item Tổng kết
+      \end{enumerate}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\sectionstart{01}{Phát biểu bài toán}
+\begin{frame}{Dịch một câu tiếng Anh thành câu tiếng Việt}
+  \framesubtitle{Bài toán sinh chuỗi có điều kiện: English $\rightarrow$ Vietnamese}
+  \begin{center}
+    \begin{tikzpicture}
+      \node[nmtbox,text width=32mm] (src) at (0,0) {\textbf{Đầu vào}\\Câu tiếng Anh};
+      \node[nmtbox,text width=39mm] (model) at (4.5,0) {\textbf{Mô hình dịch}\\LSTM + Attention\\hoặc Transformer};
+      \node[nmtbox,text width=32mm] (tgt) at (9,0) {\textbf{Đầu ra}\\Câu tiếng Việt};
+      \draw[nmtarrow] (src)--(model); \draw[nmtarrow] (model)--(tgt);
+    \end{tikzpicture}
+  \end{center}
+  \begin{itemize}\setlength{\itemsep}{2mm}
+    \item Tự cài đặt Seq2Seq LSTM có attention và Transformer, rồi so sánh trên cùng một quy trình đánh giá.
+    \item Học xác suất $P(y\mid x)=\prod_{t=1}^{T}P(y_t\mid y_{<t},x)$.
+    \item Xuất thêm attention map để phân tích liên hệ giữa token nguồn và token đích.
+  \end{itemize}
+  \takeaway{Ví dụ bài toán: câu nguồn \textit{``I love learning.''} cần được dịch thành câu đích \textit{``Tôi thích học.''}}
+\end{frame}
+
+\begin{frame}{Đánh giá bằng BLEU}
+  \framesubtitle{So sánh bản dịch do mô hình sinh với câu tham chiếu tiếng Việt}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.52\textwidth}
+      \textbf{Ý nghĩa chỉ số}
+      \begin{itemize}\setlength{\itemsep}{2mm}
+        \item Đo mức trùng khớp các $n$-gram, thường từ 1 đến 4.
+        \item Có brevity penalty để hạn chế bản dịch quá ngắn.
+        \item Báo cáo corpus BLEU trên thang 0--100, điểm càng cao thì bản dịch càng sát câu tham chiếu.
+      \end{itemize}
+      \[\mathrm{BLEU}=100\cdot\mathrm{BP}\cdot
+        \exp\!\left(\frac{1}{4}\sum_{n=1}^{4}\log p_n\right)\]
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{block}{Tập kiểm định (Dev / Val)}
+        Theo dõi quá trình học, chọn checkpoint và điều chỉnh cấu hình.
+      \end{block}
+      \begin{block}{Tập kiểm tra (Test)}
+        Dùng để đánh giá mô hình sau cùng, không dùng điểm test để chọn checkpoint.
+      \end{block}
+      \small Để so sánh công bằng hai mô hình, cần dùng chung tập dữ liệu, bước chuẩn hóa và cách giải mã.
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\sectionstart{02}{Bộ dữ liệu}
+\begin{frame}{Hai bộ ngữ liệu song ngữ: IWSLT15 và PhoMT}
+  \framesubtitle{Dữ liệu song ngữ được căn chỉnh theo từng dòng}
+  \begin{center}
+    \renewcommand{\arraystretch}{1.35}
+    \begin{tabular}{lrrrl}
+      \toprule
+      Bộ dữ liệu & Train & Dev & Test & Vai trò trong thực nghiệm \\
+      \midrule
+      IWSLT15 & \textbf{133.317} & \textbf{1.553} & \textbf{1.268} & Huấn luyện và kiểm định LSTM \\
+      PhoMT & \textbf{2.977.999} & \textbf{18.719} & \textbf{19.151} & Huấn luyện Transformer và đối chiếu attention \\
+      \bottomrule
+    \end{tabular}
+  \end{center}
+  \begin{itemize}\setlength{\itemsep}{2mm}
+    \item Số liệu trên là thống kê từ dữ liệu thô ban đầu, \textbf{trước khi lọc câu rỗng hoặc cắt độ dài}.
+    \item Số dòng tiếng Anh và tiếng Việt khớp hoàn toàn ở mọi tập.
+    \item Kiểm tra trùng câu nguồn giữa train và dev/test để tránh rò rỉ dữ liệu.
+  \end{itemize}
+\end{frame}
+
+\sectionstart{03}{Pipeline huấn luyện}
+\begin{frame}[fragile]{Chuẩn hóa và giữ đúng cặp câu}
+  \framesubtitle{Hai file UTF-8 với mỗi dòng là một câu, các dòng cùng vị trí tạo thành một cặp dịch}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.45\textwidth}
+      \begin{block}{File tiếng Anh: train.en.txt}
+\begin{verbatim}
+I love learning .
+Hello , world !
+\end{verbatim}
+      \end{block}
+      \begin{block}{File tiếng Việt: train.vi.txt}
+\begin{verbatim}
+Tôi thích học .
+Xin chào , thế giới !
+\end{verbatim}
+      \end{block}
+      \small Ký tự xuống dòng là \verb|\n|. Bỏ cả cặp nếu một phía rỗng để không lệch alignment.
+    \end{column}
+    \begin{column}{0.51\textwidth}
+      \begin{enumerate}\setlength{\itemsep}{2mm}
+        \item Giải mã HTML entity và chuẩn hóa Unicode NFC.
+        \item Gộp các khoảng trắng liên tiếp và xóa khoảng trắng thừa ở hai đầu câu.
+        \item Ghép contraction tiếng Anh: \texttt{I 'm} $\rightarrow$ \texttt{I'm}.
+        \item Chèn khoảng trắng ở ranh giới chữ thường--hoa tiếng Việt: \texttt{xinChào} $\rightarrow$ \texttt{xin Chào}.
+        \item Kiểm tra số dòng và loại các cặp có một phía rỗng.
+      \end{enumerate}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Từ câu chữ đến mini-batch}
+  \framesubtitle{Chuỗi đầu vào và đầu ra được giới hạn tối đa 512 token}
+  \begin{center}
+    \begin{tikzpicture}
+      \foreach \name/\label/\x in {a/Câu đã chuẩn hóa/0,b/Token hóa/3.5,c/Token IDs/7,d/Padding + mask/10.5}
+        \node[nmtbox,text width=27mm] (\name) at (\x,0) {\label};
+      \draw[nmtarrow] (a)--(b);\draw[nmtarrow] (b)--(c);\draw[nmtarrow] (c)--(d);
+    \end{tikzpicture}
+  \end{center}
+  \begin{itemize}\setlength{\itemsep}{2mm}
+    \item Xây vocabulary/tokenizer từ tập train và giữ nguyên mapping khi chạy dev, test cũng như inference.
+    \item Cắt các chuỗi dài quá 512 token, chừa chỗ cho token đặc biệt và giữ EOS ở cuối câu đích.
+    \item Gom các mẫu thành mini-batch, padding về bên phải rồi che vị trí PAD bằng mask.
+    \item Teacher forcing: đầu vào decoder là \texttt{BOS + câu đích}, còn nhãn là \texttt{câu đích + EOS}.
+    \item Cross-entropy bỏ qua PAD để loss chỉ tính trên các token cần dự đoán.
+  \end{itemize}
+  \takeaway{Dùng cùng quy tắc chuẩn hóa và giới hạn độ dài khi huấn luyện, đánh giá và dịch câu mới.}
+\end{frame}
+
+\begin{frame}{Cập nhật tham số theo từng bước}
+  \framesubtitle{Mini-batch giúp cân bằng bộ nhớ, tốc độ và độ nhiễu của ước lượng gradient}
+  \begin{center}
+    \begin{tikzpicture}
+      \node[nmtbox,text width=26mm] (a) at (0,0) {Mini-batch};
+      \node[nmtbox,text width=26mm] (b) at (3.4,0) {Forward\\Tính loss};
+      \node[nmtbox,text width=26mm] (c) at (6.8,0) {Backward\\Tính gradient};
+      \node[nmtbox,text width=26mm] (d) at (10.2,0) {Optimizer\\Cập nhật trọng số};
+      \draw[nmtarrow] (a)--(b);\draw[nmtarrow] (b)--(c);\draw[nmtarrow] (c)--(d);
+    \end{tikzpicture}
+  \end{center}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \textbf{Step và epoch}
+      \begin{itemize}\setlength{\itemsep}{2mm}
+        \item Một optimizer step cập nhật từ một mini-batch, hoặc nhiều micro-batch nếu tích lũy gradient.
+        \item Một epoch là một lượt duyệt hết tập train, khác với một step cập nhật.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{Theo dõi và lưu mô hình}
+      \begin{itemize}\setlength{\itemsep}{2mm}
+        \item Theo dõi train loss, validation loss và BLEU dev theo tiến độ.
+        \item Lưu checkpoint để tiếp tục huấn luyện khi cần và chỉ chọn mô hình dựa trên tập dev trước khi chấm test.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\sectionstart{04}{Kiến trúc mô hình}
+\begin{frame}{Seq2Seq LSTM với Attention}
+  \framesubtitle{Decoder truy cập toàn bộ chuỗi trạng thái encoder tại mỗi bước sinh từ}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.52\textwidth}
+      \centering
+      \begin{tikzpicture}
+        \node[nmtbox,text width=46mm] (enc) at (0,2.2) {\textbf{Encoder LSTM}\\$x_1,\ldots,x_S \rightarrow h_1,\ldots,h_S$};
+        \node[nmtbox,text width=46mm] (att) at (0,0.5) {\textbf{Attention}\\$c_t=\sum_i \alpha_{t,i}h_i$};
+        \node[nmtbox,text width=46mm] (dec) at (0,-1.2) {\textbf{Decoder LSTM + projection}\\Trạng thái $s_t$, ngữ cảnh $c_t$ $\rightarrow y_t$};
+        \draw[nmtarrow] (enc)--(att);
+        \draw[nmtarrow] (att)--(dec);
+        \draw[nmtarrow] (dec.east)--++(0.6,0)|-node[pos=0.7,right,font=\scriptsize] {$s_{t-1}$} (att.east);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \begin{itemize}\setlength{\itemsep}{3mm}
+        \item Encoder đọc câu nguồn theo thứ tự và tạo các trạng thái ẩn.
+        \item Attention tính độ liên quan giữa trạng thái decoder và từng trạng thái encoder.
+        \item Decoder sinh từng token tiếng Việt dựa trên ngữ cảnh và các token trước đó.
+      \end{itemize}
+      \[\alpha_{t,i}=\frac{\exp(e_{t,i})}{\sum_j\exp(e_{t,j})}\]
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Transformer: Encoder và Decoder}
+  \framesubtitle{Attention, FFN, kết nối residual và LayerNorm trong mỗi lớp}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.47\textwidth}
+      \begin{block}{Encoder: lặp lại $N$ lớp}
+        \centering
+        Embedding nguồn + Positional Encoding\\[2mm]
+        $\downarrow$\\[1mm]
+        Self-attention $\rightarrow$ Add \& LayerNorm\\[2mm]
+        $\downarrow$\\[1mm]
+        FFN $\rightarrow$ Add \& LayerNorm
+      \end{block}
+      \small Self-attention liên kết các vị trí trong câu nguồn, còn FFN biến đổi biểu diễn tại từng vị trí.
+    \end{column}
+    \begin{column}{0.49\textwidth}
+      \begin{block}{Decoder: lặp lại $N$ lớp}
+        \centering
+        Embedding đích + Positional Encoding\\[2mm]
+        $\downarrow$\\[1mm]
+        Masked self-attention $\rightarrow$ Add \& LayerNorm\\[2mm]
+        Cross-attention với encoder $\rightarrow$ Add \& LayerNorm\\[2mm]
+        FFN $\rightarrow$ Add \& LayerNorm\\[2mm]
+        $\downarrow$ Projection ra vocabulary
+      \end{block}
+      \small Causal mask chặn nhìn trước các token tương lai, trong khi cross-attention lấy thông tin từ câu nguồn để sinh bản dịch.
+    \end{column}
+  \end{columns}
+  \takeaway{$\mathrm{Attention}(Q,K,V)=\mathrm{softmax}(QK^\top/\sqrt{d_k}+M)V$, với $M$ là attention mask.}
+\end{frame}
+
+\begin{frame}{Attention map: quan sát liên hệ nguồn--đích}
+  \framesubtitle{Trực quan hóa quá trình căn gióng từ giữa câu nguồn và câu dịch}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \textbf{Đọc ma trận $A\in\mathbb{R}^{T\times S}$}
+      \begin{itemize}\setlength{\itemsep}{3mm}
+        \item Trục ngang: các token tiếng Anh.
+        \item Trục dọc: các token tiếng Việt được dự đoán.
+        \item Ô $(t,i)$ biểu diễn trọng số chú ý từ vị trí đích $t$ đến vị trí nguồn $i$.
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \textbf{Phân tích theo từng mô hình}
+      \begin{itemize}\setlength{\itemsep}{3mm}
+        \item LSTM: lấy trọng số attention khi decoder sinh từng token.
+        \item Transformer: lấy trọng số cross-attention của decoder, ghi rõ layer và head nếu dùng multi-head.
+        \item Loại bỏ các vị trí PAD để căn đúng nhãn token, dựa trên bản dịch sinh ra để phát hiện lỗi thiếu từ hoặc lặp từ.
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \takeaway{Attention map giúp nhìn rõ vùng tập trung của mô hình khi sinh từng từ. Phần kết quả sử dụng attention khi giải mã Beam 5 cho LSTM và cross-attention tầng cuối cho Transformer.}
+\end{frame}
+
+\sectionstart{05}{Kết quả}
+
+\begin{frame}{LSTM: BLEU trên tập kiểm định IWSLT15}
+  \framesubtitle{Chất lượng dịch tăng ổn định qua các mốc huấn luyện}
+  \centering
+  \includegraphics[width=\linewidth,height=54mm,keepaspectratio]{lstm_iwslt_val_bleu.png}
+  \takeaway{BLEU kiểm định trên IWSLT15 tăng từ 16,52 lên 25,78 (+9,26 điểm) qua 5 mốc hiển thị từ step 40 đến step 200.}
+\end{frame}
+
+\begin{frame}{LSTM: train loss và validation loss}
+  \framesubtitle{Hai đường cross-entropy loss cùng giảm đều trên IWSLT15}
+  \centering
+  \includegraphics[width=\linewidth,height=52mm,keepaspectratio]{lstm_iwslt_train_val_loss.png}
+  \takeaway{Train loss giảm từ 4,05 xuống 2,64, còn validation loss giảm từ 3,35 xuống 2,77 và chưa có dấu hiệu tăng trở lại.}
+\end{frame}
+
+\begin{frame}{LSTM: attention với câu về trò chơi}
+  \framesubtitle{Cross-attention (Beam 5) trên câu ví dụ PhoMT · Câu 1}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.54\textwidth}
+      \centering
+      \includegraphics[width=\linewidth,height=59mm,keepaspectratio]{lstm_attention_video_games.png}
+    \end{column}
+    \begin{column}{0.43\textwidth}
+      \textbf{Quan sát trên ma trận}
+      \begin{itemize}\setlength{\itemsep}{2.5mm}
+        \item Đường chéo sáng nối khớp theo trình tự từ \textit{I} $\rightarrow$ ``Tôi'' tới \textit{basement} $\rightarrow$ ``tầng hầm''.
+        \item Dịch đầy đủ \textit{yesterday} (``hôm qua'') và \textit{together} (``cùng nhau'').
+        \item Vẫn gặp lỗi lặp tại \textit{house} (``nhà ngôi nhà'') và mất nghĩa sở hữu \textit{friend's}.
+      \end{itemize}
+      \takeaway{Trọng số tập trung rõ nét theo trục thời gian nhưng vẫn có hiện tượng lặp từ cục bộ.}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{LSTM: attention với câu về cây chanh}
+  \framesubtitle{Cross-attention (Beam 5) trên câu ví dụ PhoMT · Câu 3}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.54\textwidth}
+      \centering
+      \includegraphics[width=\linewidth,height=59mm,keepaspectratio]{lstm_attention_lemon_tree.png}
+    \end{column}
+    \begin{column}{0.43\textwidth}
+      \textbf{Quan sát trên ma trận}
+      \begin{itemize}\setlength{\itemsep}{2.5mm}
+        \item ``bầu trời xanh'' căn đúng vào cụm \textit{blue blue sky} mà không lặp từ ``xanh''.
+        \item ``cây chanh'' liên kết trực tiếp với \textit{lemon tree}, giữ trọn nghĩa danh từ.
+        \item Còn thiếu ``với tôi'' (\textit{me}) và ``chỉ là'' (\textit{just}) trong câu dịch.
+      \end{itemize}
+      \takeaway{Giữ đủ ``bầu trời'' và ``cây chanh'', tránh được lỗi lặp từ gặp ở Transformer.}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{LSTM: attention với câu về bài tập}
+  \framesubtitle{Cross-attention (Beam 5) trên câu ví dụ PhoMT · Câu 2}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.54\textwidth}
+      \centering
+      \includegraphics[width=\linewidth,height=59mm,keepaspectratio]{lstm_attention_homework.png}
+    \end{column}
+    \begin{column}{0.43\textwidth}
+      \textbf{Quan sát trên ma trận}
+      \begin{itemize}\setlength{\itemsep}{2.5mm}
+        \item Nối đúng đầu câu (``bài tập'' $\leftrightarrow$ \textit{homework}) và cuối câu (``kỳ thi cuối cùng'' $\leftrightarrow$ \textit{final exam}).
+        \item Dịch nhầm \textit{3 hour.} thành ``3 người'' tương tự Transformer.
+        \item Bỏ sót toàn bộ vế \textit{he is very serious for}, vùng attention ở đoạn giữa câu khá mờ.
+      \end{itemize}
+      \takeaway{Với câu dài nhiều mệnh đề, attention LSTM dễ mất tập trung ở phần giữa.}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Transformer: BLEU trên PhoMT dev}
+  \framesubtitle{Chất lượng dịch tăng qua các mốc huấn luyện}
+  \centering
+  \includegraphics[width=\linewidth,height=54mm,keepaspectratio]{transformer_phomt_dev_bleu.png}
+  \takeaway{BLEU tăng từ 10,30 lên 26,01, tương ứng mức cải thiện 15,71 điểm trên tập kiểm định PhoMT.}
+\end{frame}
+
+\begin{frame}{Transformer: train loss và validation loss}
+  \framesubtitle{Hai đường loss cùng giảm trên PhoMT}
+  \centering
+  \includegraphics[width=\linewidth,height=52mm,keepaspectratio]{transformer_phomt_train_dev_loss.png}
+  \takeaway{Train loss giảm từ 3,77 xuống 2,63 và validation loss giảm từ 3,38 xuống 2,43, chưa ghi nhận dấu hiệu tăng trở lại qua 5 mốc.}
+\end{frame}
+
+\begin{frame}{Transformer: attention với câu về trò chơi}
+  \framesubtitle{Cross-attention tầng cuối giữa decoder và encoder}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.53\textwidth}
+      \centering
+      \includegraphics[width=\linewidth,height=61mm,keepaspectratio]{transformer_attention_video_games.png}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \textbf{Quan sát trên ma trận}
+      \begin{itemize}\setlength{\itemsep}{3mm}
+        \item Các vùng sáng cho thấy liên hệ giữa \textit{played} và ``chơi'', \textit{basement} và ``tầng hầm''.
+        \item Một token tiếng Anh có thể liên quan đến nhiều token tiếng Việt.
+        \item Chuỗi tiếng Việt trên hình chưa thể hiện rõ ``friend's'' và ``yesterday'', cần đối chiếu thêm bản dịch để xác định lỗi bỏ sót.
+      \end{itemize}
+      \takeaway{Attention tập trung theo từng cụm từ khá rõ, tuy vậy mô hình vẫn bỏ sót một số ý ở câu này.}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Transformer: attention với câu về cây chanh}
+  \framesubtitle{Quan sát hiện tượng lặp từ và mất thông tin}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.53\textwidth}
+      \centering
+      \includegraphics[width=\linewidth,height=61mm,keepaspectratio]{transformer_attention_lemon_tree.png}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \textbf{Quan sát trên ma trận}
+      \begin{itemize}\setlength{\itemsep}{3mm}
+        \item ``Hôm qua'' tập trung vào \textit{Yesterday}, còn ``chanh'' có trọng số lớn nhất tại \textit{lemon}.
+        \item Cụm ``xanh dương'' xuất hiện hai lần, tương ứng vùng chú ý quanh \textit{blue blue}.
+        \item ``sky'' và ``tree'' chưa được thể hiện đầy đủ trong chuỗi tiếng Việt trên hình.
+      \end{itemize}
+      \takeaway{Ma trận cho thấy rõ nguyên nhân lỗi: mô hình lặp ``xanh dương'' theo cụm \textit{blue blue} và dịch thiếu danh từ.}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Transformer: attention với câu về bài tập}
+  \framesubtitle{Liên kết theo cụm từ và hạn chế khi dịch ngữ cảnh}
+  \begin{columns}[c,onlytextwidth]
+    \begin{column}{0.53\textwidth}
+      \centering
+      \includegraphics[width=\linewidth,height=61mm,keepaspectratio]{transformer_attention_homework.png}
+    \end{column}
+    \begin{column}{0.44\textwidth}
+      \textbf{Quan sát trên ma trận}
+      \begin{itemize}\setlength{\itemsep}{3mm}
+        \item ``bài tập'' chú ý mạnh đến \textit{homework}, còn ``nghiêm trọng'' tập trung vào \textit{serious}.
+        \item Cụm ``cuộc thi cuối cùng'' liên hệ với \textit{final exam} nhưng chưa diễn đạt tự nhiên như ``kỳ thi cuối kỳ''.
+        \item \textit{3 hour} được thể hiện thành ``ba người'' trên hình, cho thấy liên kết attention chưa bảo đảm đúng nghĩa.
+      \end{itemize}
+      \takeaway{Attention bắt được khá tốt các từ khóa chính, nhưng vẫn nhầm nghĩa cục bộ ở cụm \textit{3 hour.}.}
+    \end{column}
+  \end{columns}
+\end{frame}
+
+\begin{frame}{Tổng hợp kết quả hiện có}
+  \framesubtitle{Đối chiếu chỉ số huấn luyện và chất lượng dịch trên các ví dụ kiểm tra}
+  \begin{center}
+    \renewcommand{\arraystretch}{1.45}
+    \begin{tabular}{lccc}
+      \toprule
+      Mô hình & Tập biểu đồ & BLEU kiểm định & Loss cuối (Train / Val) \\
+      \midrule
+      LSTM + Attention & IWSLT15 & \textbf{25,78} & 2,64 / 2,77 \\
+      Transformer & PhoMT dev & \textbf{26,01} & 2,63 / 2,43 \\
+      \bottomrule
+    \end{tabular}
+  \end{center}
+  \begin{itemize}\setlength{\itemsep}{1.8mm}
+    \item Do hai đường cong BLEU được đo trên \textbf{hai tập khác nhau} (IWSLT15 và PhoMT dev), mức chênh lệch 0,23 chưa thể dùng để kết luận mô hình nào tốt hơn.
+    \item Đối chiếu 3 attention map trên \textbf{cùng 3 câu PhoMT}: LSTM giữ đủ từ ở câu ngắn và vừa (``hôm qua'', ``bầu trời'', ``cây chanh'') nhưng sót vế giữa ở câu 2 và lặp ``nhà ngôi nhà'' ở câu 1. Trong khi đó, Transformer giữ được ý ``rất nghiêm trọng'' ở câu 2 nhưng lại lặp ``xanh dương'' và sót một số danh từ.
+    \item Để hoàn tất xếp hạng, cần chấm cả hai checkpoint trên cùng một tập test (như IWSLT test 1.268 cặp) với cùng tokenizer và cách giải mã.
+  \end{itemize}
+\end{frame}
+
+\sectionstart{06}{Nhận xét}
+\begin{frame}{Nhận xét và hướng cải thiện}
+  \framesubtitle{Đánh giá ưu nhược điểm và các yếu tố cần chuẩn hóa thêm}
+  \begin{columns}[T,onlytextwidth]
+    \begin{column}{0.48\textwidth}
+      \begin{block}{Quan sát từ thực nghiệm}
+        \begin{itemize}\setlength{\itemsep}{2mm}
+          \item Cả LSTM (IWSLT15) và Transformer (PhoMT) đều giảm loss và tăng BLEU đều đặn qua 5 mốc.
+          \item Tốc độ tăng BLEU chậm dần ở giai đoạn cuối (step 160 $\rightarrow$ 200).
+          \item Validation loss giảm đều và chưa tăng trở lại trong 5 mốc đầu, cho thấy mô hình vẫn đang học tốt.
+        \end{itemize}
+      \end{block}
+    \end{column}
+    \begin{column}{0.48\textwidth}
+      \begin{block}{Điểm cần chuẩn hóa khi mở rộng}
+        \begin{itemize}\setlength{\itemsep}{2mm}
+          \item Đồng nhất tập dữ liệu, tokenization, giới hạn độ dài và cách chấm BLEU giữa hai mô hình.
+          \item Thống nhất batch size, số step và ngân sách huấn luyện để so sánh công bằng hơn.
+          \item Thống kê thêm tỉ lệ câu vượt ngưỡng 512 token để đánh giá mức ảnh hưởng khi cắt chuỗi.
+        \end{itemize}
+      \end{block}
+    \end{column}
+  \end{columns}
+  \takeaway{LSTM xử lý tuần tự theo từng bước thời gian, còn Transformer tính toán song song toàn chuỗi khi huấn luyện nên tận dụng phần cứng tốt hơn.}
+\end{frame}
+
+\sectionstart{07}{Tổng kết}
+\begin{frame}{Tổng kết}
+  \framesubtitle{Dịch máy Anh--Việt bằng hai hướng mô hình hóa chuỗi}
+  \begin{enumerate}\setlength{\itemsep}{4mm}
+    \item \textbf{Bài toán:} Dịch tự động tiếng Anh sang tiếng Việt theo hướng seq2seq, kết hợp trực quan hóa attention map.
+    \item \textbf{Dữ liệu và pipeline:} Sử dụng IWSLT15 và PhoMT, áp dụng chuẩn hóa song ngữ, token hóa, gom mini-batch với độ dài tối đa 512 token.
+    \item \textbf{Kiến trúc:} Tự cài đặt từ đầu Seq2Seq LSTM (có Attention) và Transformer (Self-Attention, Cross-Attention, FFN).
+    \item \textbf{Kết quả hiện có:} LSTM đạt 25,78 BLEU kiểm định trên IWSLT15 và Transformer đạt 26,01 BLEU trên PhoMT dev, kèm 3 cặp attention map đối chiếu trên cùng các câu PhoMT.
+  \end{enumerate}
+  \takeaway{Hướng phát triển tiếp theo: đánh giá cả hai mô hình trên cùng một tập test (IWSLT test / PhoMT test) với cùng cấu hình giải mã để chốt so sánh định lượng.}
+\end{frame}
+
+\begin{frame}
+  \centering
+  \vspace{9mm}
+  {\color{Navy}\bfseries\fontsize{26}{30}\selectfont Cảm ơn thầy cô và các bạn!\par}
+  \vspace{5mm}
+  {\color{TitleNavy}\fontsize{14}{18}\selectfont Dịch máy Anh--Việt\par}
+  \vspace{3mm}
+  {\color{Muted}\large Seq2Seq LSTM với Attention và Transformer\par}
+  \vspace{6mm}
+  {\color{AccentRed}\Large Trao đổi và thảo luận}
+\end{frame}
+\end{document}
