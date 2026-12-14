@@ -487,8 +487,8 @@ if __name__ == "__main__":
     PHOMT_PATH = Path("data/processed/PhoMT")
 
     main(
-        train_data_dir=IWSLT_PATH,
-        val_data_dir=IWSLT_PATH,
+        train_data_dir=PHOMT_PATH,
+        val_data_dir=PHOMT_PATH,
         epochs=10,
         patience=10,
         samples=100_000,

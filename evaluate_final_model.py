@@ -17,8 +17,9 @@ from src.models import Transformers
 # Ví dụ này dùng checkpoint có sẵn trong workspace.
 MODEL_DIR = Path("checkpoints/checkpoint_200_epochs")
 
-# Chọn đúng tập dữ liệu mà model được huấn luyện trên.
-DATA_DIR = Path("data/processed/IWSLT")
+# Chọn đúng tập dữ liệu để kiểm tra.
+TEST_DATA_DIR = Path("data/processed/IWSLT")
+
 BATCH_SIZE = 16
 MAX_GENERATION_LEN = 128
 RANDOM_SAMPLE_COUNT = 3
@@ -212,8 +213,8 @@ def main() -> None:
     print(f"Vocabulary VI: {target_tokenizer.vocab_size}")
 
     # 4. Tạo DataLoader từ tập test bằng tokenizer đã load ở bước trên.
-    test_source_path = DATA_DIR / "test/test.en.txt"
-    test_target_path = DATA_DIR / "test/test.vi.txt"
+    test_source_path = TEST_DATA_DIR / "test/test.en.txt"
+    test_target_path = TEST_DATA_DIR / "test/test.vi.txt"
 
     test_loader = create_dataloader(
         test_source_path,
