@@ -51,7 +51,9 @@ class SelfAttention(nn.Module):
         key_vectors: Tensor,
         value_vectors: Tensor,
         padding_mask: Optional[Tensor] = None,
-    ) -> Tensor:
+        *,
+        return_attention: bool = False,
+    ) -> Tensor | tuple[Tensor, Tensor]:
         """Nhận các vector dạng ``(B, L, input_dim)`` và trả cùng kích thước.
 
         Args:
@@ -98,4 +100,7 @@ class SelfAttention(nn.Module):
             dim=-1
         )
 
-        return attn_weights @ V
+        output = attn_weights @ V
+        if return_attention:
+            return output, attn_weights
+        return output
