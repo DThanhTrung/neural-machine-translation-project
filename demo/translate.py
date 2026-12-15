@@ -176,7 +176,7 @@ def main() -> None:
         return
 
     # Chế độ nhập tương tác (REPL)
-    print(f"Model tự viết (Transformers) đã sẵn sàng ({device}). Nhập câu tiếng Anh rồi Enter (gõ 'q' để thoát).")
+    print(f"Nhập câu tiếng anh")
     while True:
         try:
             src = input("\nEN> ").strip()
