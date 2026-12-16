@@ -35,11 +35,46 @@ class LSTMTranslator:
         self, sentence: str, max_len: int | None = None
     ) -> tuple[list[int], torch.Tensor]:
         """Return IDs and attention [predicted_steps, source_tokens], including EOS."""
+        predicted, attention = self.model.generate(self._source_tensor(sentence), max_len=max_len)
+        return predicted[0].cpu().tolist(), attention[0].cpu()
+
+    def generate_beam(
+        self, sentence: str, beam_size: int = 3, max_len: int | None = None,
+        *, repetition_penalty: float = 1.0, no_repeat_ngram_size: int = 0,
+    ) -> list[int]:
+        """Translate an English sentence with beam search and optional repetition controls."""
+        predicted = self.model.generate_beam(
+            self._source_tensor(sentence), beam_size, max_len=max_len,
+            repetition_penalty=repetition_penalty, no_repeat_ngram_size=no_repeat_ngram_size,
+        )
+        return predicted.cpu().tolist()
+
+    def generate_beam_with_attention(
+        self, sentence: str, beam_size: int = 3, max_len: int | None = None,
+        *, repetition_penalty: float = 1.0, no_repeat_ngram_size: int = 0,
+    ) -> tuple[list[int], torch.Tensor]:
+        """Translate with beam search and keep the best hypothesis's attention."""
+        ids, attention = self.model.generate_beam_with_attention(
+            self._source_tensor(sentence), beam_size, max_len=max_len,
+            repetition_penalty=repetition_penalty, no_repeat_ngram_size=no_repeat_ngram_size,
+        )
+        return ids.cpu().tolist(), attention.cpu()
+
+    def sample_with_attention(
+        self, sentence: str, max_len: int | None = None, *, top_p: float = 0.9,
+        temperature: float = 0.7, no_repeat_ngram_size: int = 1, seed: int = 42,
+    ) -> tuple[list[int], torch.Tensor]:
+        """Sample an English sentence's translation and return the matching attention."""
+        ids, attention = self.model.sample_with_attention(
+            self._source_tensor(sentence), max_len=max_len, top_p=top_p, temperature=temperature,
+            no_repeat_ngram_size=no_repeat_ngram_size, seed=seed,
+        )
+        return ids[0].cpu().tolist(), attention[0].cpu()
+
+    def _source_tensor(self, sentence: str) -> torch.Tensor:
         sentence = self.normalizer(sentence) if self.normalizer else sentence
         ids = self.source_tokenizer.encode(sentence)
         if not ids:
             raise ValueError("Cannot translate an empty sentence.")
         device = next(self.model.parameters()).device
-        source = torch.tensor([ids], dtype=torch.long, device=device)
-        predicted, attention = self.model.generate(source, max_len=max_len)
-        return predicted[0].cpu().tolist(), attention[0].cpu()
+        return torch.tensor([ids], dtype=torch.long, device=device)

@@ -39,6 +39,24 @@ class ReferenceTests(unittest.TestCase):
         def generate(self, src):
             return self.ids.expand(src.size(0), -1), None
 
+    def test_transformer_generation_receives_bounds_and_scores_original_tokens(self):
+        known = ("one", "two", "three", "four")
+        tokenizer = WordTokenizer(Vocabulary((*known, *SPECIAL_TOKENS)))
+
+        class TransformerModel(torch.nn.Module):
+            def generate(self, src, *, bos_id, eos_id, max_len):
+                self.received = (bos_id, eos_id, max_len)
+                return src.new_tensor([[bos_id, 0, 1, 2, 3, tokenizer.unk_id, eos_id]])
+
+        model = TransformerModel()
+        reference = [*known, "Alice"]
+        loader = [{"src": torch.tensor([[0]]), "tgt_tokens": [reference]}]
+        ids = {"bos_id": tokenizer.bos_id, "eos_id": tokenizer.eos_id}
+        score = evaluate_bleu_score(model, loader, tokenizer, "cpu", max_len=60, generate_kwargs=ids)
+        self.assertEqual(model.received, (tokenizer.bos_id, tokenizer.eos_id, 60))
+        self.assertEqual(score, calculate_bleu([[*known, "<unk>"]], [reference]))
+        self.assertTrue(model.training)
+
     def test_bleu_keeps_original_reference_oov_and_rejects_encoded_only_loader(self):
         known = ("toi", "rat", "thich", "ten", "nay")
         target = WordTokenizer(Vocabulary((*known, *SPECIAL_TOKENS)))

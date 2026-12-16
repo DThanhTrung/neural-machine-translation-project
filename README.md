@@ -483,3 +483,17 @@ translator = LSTMTranslator(loaded.model, loaded.source_tokenizer,
 pred_ids = translator.generate("I love learning .")
 text = loaded.target_tokenizer.decode(pred_ids)  # Tiếng Việt
 ```
+
+### Huấn luyện gần 3 triệu cặp PhoMT qua nhiều phiên Kaggle
+
+Import `notebooks/train_phomt_full.ipynb` và gắn dataset `nmt-phomt`. Notebook
+dùng cấu hình của pilot 50.000 cặp: bỏ cặp train trùng dev/test PhoMT sau chuẩn
+hóa và cặp có một phía quá 100 token, giữ nguyên dev/test sau chuẩn hóa. Kết
+quả là 2.970.370 cặp train. Vocab được xây trên toàn bộ tập train đó.
+
+Phiên đầu dùng `SESSION = "start"`. Ở mỗi phiên sau, dùng `SESSION = "continue"`
+và gắn Output của đúng một phiên đã *Successful* gần nhất. Các file `last.pt`
+và `progress.json` chứa checkpoint và số batch đã hoàn thành. Script kiểm tra
+hash dữ liệu, seed, batch size và thứ tự xáo trộn trước khi tiếp tục. Phiên train
+dừng sau khoảng 8 giờ huấn luyện, lưu checkpoint mỗi 2.500 batch và khi kết thúc
+phiên. Khi đủ cả epoch, mở một phiên `continue` cuối để chấm toàn bộ dev/test PhoMT.

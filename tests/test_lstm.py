@@ -127,6 +127,84 @@ class LSTMTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.model.generate(self.src, max_len=0)
 
+    def test_beam_can_keep_a_better_sequence_after_a_weaker_first_token(self):
+        def decode(tokens, state, outputs, padding_mask):
+            scores = outputs.new_full((tokens.numel(), 15), -20)
+            scores[tokens == self.config.bos_id, 0] = 3.0
+            scores[tokens == self.config.bos_id, 1] = 2.7
+            scores[tokens == 0, :4] = 0.0
+            scores[tokens == 1, self.config.eos_id] = 10.0
+            scores[:, self.config.tgt_pad_id] = 100.0
+            weights = torch.stack((tokens != 1, tokens == 1, torch.zeros_like(tokens, dtype=torch.bool)), dim=1)
+            return scores, state, weights.float()
+
+        source = self.src[:1]
+        with patch.object(self.model.decoder, "forward_step", side_effect=decode):
+            greedy, _ = self.model.generate(source, max_len=2)
+            sized_one = self.model.generate_beam(source, beam_size=1, max_len=2)
+            searched = self.model.generate_beam(source, beam_size=3, max_len=4)
+            traced, attention = self.model.generate_beam_with_attention(source, beam_size=3, max_len=4)
+        torch.testing.assert_close(greedy[0], sized_one)
+        self.assertEqual(greedy[0, 0].item(), 0)
+        self.assertEqual(searched.tolist(), [1, self.config.eos_id, self.config.tgt_pad_id, self.config.tgt_pad_id])
+        torch.testing.assert_close(traced, searched)
+        torch.testing.assert_close(attention, torch.tensor([[1., 0., 0.], [0., 1., 0.], [0., 0., 0.], [0., 0., 0.]]))
+        self.assertTrue(self.model.training)
+
+    def test_beam_can_block_a_repeated_bigram_and_keep_eos_available(self):
+        def decode(tokens, state, outputs, padding_mask):
+            scores = outputs.new_full((tokens.numel(), 15), -20)
+            scores[tokens == self.config.bos_id, 0] = 6.0
+            scores[tokens == 0, 1] = 6.0
+            scores[tokens == 1, 0] = 6.0
+            scores[:, self.config.eos_id] = 4.0
+            return scores, state, (~padding_mask).float()
+
+        with patch.object(self.model.decoder, "forward_step", side_effect=decode):
+            blocked = self.model.generate_beam(self.src[:1], 1, max_len=6, no_repeat_ngram_size=2)
+        self.assertEqual(blocked.tolist(), [0, 1, 0, self.config.eos_id])
+
+    def test_repetition_penalty_can_choose_eos_over_a_previously_generated_token(self):
+        def decode(tokens, state, outputs, padding_mask):
+            scores = outputs.new_full((tokens.numel(), 15), -20)
+            scores[:, 0] = 6.0
+            scores[:, self.config.eos_id] = 5.5
+            return scores, state, (~padding_mask).float()
+
+        with patch.object(self.model.decoder, "forward_step", side_effect=decode):
+            ids = self.model.generate_beam(self.src[:1], 1, max_len=4, repetition_penalty=1.2)
+        self.assertEqual(ids.tolist(), [0, self.config.eos_id])
+
+    def test_top_p_sampling_blocks_repeats_and_returns_matching_attention(self):
+        def decode(tokens, state, outputs, padding_mask):
+            scores = outputs.new_full((1, 15), -20)
+            scores[0, [9, 10, 12]] = 100  # PAD, BOS and MASK stay forbidden.
+            scores[0, [0, 1, self.config.eos_id]] = scores.new_tensor([8, 7, 6])
+            weights = (~padding_mask).float()
+            return scores, state, weights / weights.sum(1, keepdim=True)
+
+        with patch.object(self.model.decoder, "forward_step", side_effect=decode):
+            ids, attention = self.model.sample_with_attention(self.src[:1], top_p=0.1)
+        self.assertEqual(ids.tolist(), [[0, 1, self.config.eos_id]])
+        self.assertEqual(attention.shape, (1, 3, 3))
+        self.assertTrue(torch.all(attention[0, :, 2] == 0))
+        self.assertTrue(self.model.training)
+
+    def test_top_p_seed_is_reproducible_and_can_choose_different_tokens(self):
+        def decode(tokens, state, outputs, padding_mask):
+            scores = outputs.new_full((1, 15), -20)
+            scores[0, [0, 1]] = 0
+            return scores, state, (~padding_mask).float()
+
+        with patch.object(self.model.decoder, "forward_step", side_effect=decode):
+            outputs = [
+                self.model.sample_with_attention(self.src[:1], max_len=1, seed=seed)[0].item()
+                for seed in range(8)
+            ]
+            repeated, _ = self.model.sample_with_attention(self.src[:1], max_len=1, seed=0)
+        self.assertEqual(set(outputs), {0, 1})
+        self.assertEqual(repeated.item(), outputs[0])
+
     def test_config_rejects_invalid_special_ids(self):
         with self.assertRaises(ValueError):
             LSTMConfig(5, 5, 0, 0, 0, 1)

@@ -7,11 +7,17 @@ import torch
 from src.evaluation import calculate_bleu
 
 
-def evaluate_bleu_score(model, dataloader, tokenizer, device, max_len=None):
-    """Compute corpus BLEU on the 0–1 scale using batches with ``tgt_tokens``."""
+def evaluate_bleu_score(model, dataloader, tokenizer, device, max_len=None, *, generate_kwargs=None):
+    """Score original target tokens, forwarding any model-specific generation arguments.
+
+    Transformer callers supply ``bos_id`` and ``eos_id`` in ``generate_kwargs``.
+    Generation can return an ID tensor or a pair of IDs and attention.
+    """
     all_preds = []
     all_refs = []
-    generation_args = {} if max_len is None else {"max_len": max_len}
+    generation_args = dict(generate_kwargs or {})
+    if max_len is not None:
+        generation_args["max_len"] = max_len
     was_training = model.training
     model.eval()
 
@@ -21,7 +27,8 @@ def evaluate_bleu_score(model, dataloader, tokenizer, device, max_len=None):
                 if not isinstance(batch, Mapping) or "tgt_tokens" not in batch:
                     raise ValueError("BLEU requires original tgt_tokens. Set return_tokens=True on the DataLoader.")
                 src = batch["src"].to(device)
-                pred_ids, _ = model.generate(src, **generation_args)
+                generated = model.generate(src, **generation_args)
+                pred_ids = generated[0] if isinstance(generated, tuple) else generated
                 for pred_row, reference in zip(pred_ids.tolist(), batch["tgt_tokens"], strict=True):
                     all_preds.append(tokenizer.decode(pred_row).split())
                     all_refs.append(reference)

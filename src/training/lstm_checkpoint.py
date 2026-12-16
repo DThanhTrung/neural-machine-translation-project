@@ -17,6 +17,7 @@ class LoadedLSTMCheckpoint:
     target_tokenizer: WordTokenizer
     epoch: int
     optimizer_state: dict | None
+    training_progress: dict | None = None
 
 
 class LSTMCheckpoint:
@@ -25,6 +26,7 @@ class LSTMCheckpoint:
         path: str | Path, model: Seq2SeqLSTM,
         source_tokenizer: WordTokenizer, target_tokenizer: WordTokenizer,
         *, optimizer: torch.optim.Optimizer | None = None, epoch: int = 0,
+        training_progress: dict | None = None,
     ) -> None:
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -38,6 +40,7 @@ class LSTMCheckpoint:
             "target_min_freq": target_tokenizer.min_freq,
             "optimizer_state_dict": optimizer.state_dict() if optimizer is not None else None,
             "epoch": epoch,
+            "training_progress": training_progress,
         }, path)
 
     @staticmethod
@@ -53,4 +56,5 @@ class LSTMCheckpoint:
         # Validate mapping metadata before handing a loaded model to inference.
         from src.inference import LSTMTranslator
         LSTMTranslator(model, source, target)
-        return LoadedLSTMCheckpoint(model, source, target, payload["epoch"], payload["optimizer_state_dict"])
+        return LoadedLSTMCheckpoint(model, source, target, payload["epoch"], payload["optimizer_state_dict"],
+                                    payload.get("training_progress"))

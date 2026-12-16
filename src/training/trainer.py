@@ -2,9 +2,22 @@
 
 from pathlib import Path
 from time import perf_counter
+from typing import NamedTuple
 
 import torch
 from torch import nn
+
+
+class BatchProgress(NamedTuple):
+    loss_sum: float
+    tokens: int
+    batches: int
+
+    @property
+    def mean_loss(self) -> float:
+        if not self.tokens:
+            raise ValueError("DataLoader has no target tokens.")
+        return self.loss_sum / self.tokens
 
 
 class Trainer:
@@ -20,19 +33,28 @@ class Trainer:
         self.clip_grad_norm = clip_grad_norm
 
     def train_one_epoch(self, dataloader, *, log_every: int = 0) -> float:
-        return self._run_epoch(dataloader, training=True, log_every=log_every)
+        return self.train_segment(dataloader, log_every=log_every).mean_loss
+
+    def train_segment(self, dataloader, *, log_every: int = 0, deadline: float | None = None) -> BatchProgress:
+        """Train up to the deadline, returning only batches with completed optimizer steps."""
+        return self._run_epoch(dataloader, training=True, log_every=log_every, deadline=deadline)
 
     def evaluate(self, dataloader) -> float:
-        return self._run_epoch(dataloader, training=False)
+        return self._run_epoch(dataloader, training=False).mean_loss
 
-    def _run_epoch(self, dataloader, *, training: bool, log_every: int = 0) -> float:
+    def _run_epoch(
+        self, dataloader, *, training: bool, log_every: int = 0, deadline: float | None = None,
+    ) -> BatchProgress:
         self.model.train(training)
         total_loss, total_tokens = 0.0, 0
+        completed_batches = 0
         ignore_index = getattr(self.criterion, "ignore_index", -100)
         total_batches = len(dataloader) if log_every else 0
         start = perf_counter()
         with torch.set_grad_enabled(training):
             for batch_number, batch in enumerate(dataloader, 1):
+                if deadline is not None and perf_counter() >= deadline:
+                    break
                 if isinstance(batch, dict):
                     src, tgt = batch["src"], batch["tgt"]
                 else:
@@ -55,14 +77,13 @@ class Trainer:
                     self.optimizer.step()
                 total_loss += loss.item() * token_count
                 total_tokens += token_count
+                completed_batches += 1
                 if log_every and (batch_number % log_every == 0 or batch_number == total_batches):
                     percent = 100 * batch_number / total_batches
                     print(f"Train batch {batch_number}/{total_batches} ({percent:.1f}%); "
                           f"mean loss={total_loss / total_tokens:.4f}; "
                           f"elapsed={perf_counter() - start:.1f}s", flush=True)
-        if total_tokens == 0:
-            raise ValueError("DataLoader has no target tokens.")
-        return total_loss / total_tokens
+        return BatchProgress(total_loss, total_tokens, completed_batches)
 
     def save_checkpoint(self, checkpoint_filename, cur_epoch, train_loss, val_loss,
                         train_bleu, val_bleu) -> None:
