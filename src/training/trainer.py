@@ -1,5 +1,6 @@
 """Shared batch-first training with a token-weighted validation loss."""
 
+from itertools import islice
 from pathlib import Path
 from time import perf_counter
 from typing import NamedTuple
@@ -32,8 +33,11 @@ class Trainer:
         self.device = torch.device(device)
         self.clip_grad_norm = clip_grad_norm
 
-    def train_one_epoch(self, dataloader, *, log_every: int = 0) -> float:
-        return self.train_segment(dataloader, log_every=log_every).mean_loss
+    def train_one_epoch(self, dataloader, max_batches: int | None = None, *, log_every: int = 0) -> float:
+        if max_batches is not None:
+            if max_batches < 1:
+                raise ValueError("max_batches must be positive when provided.")
+        return self._run_epoch(dataloader, training=True, log_every=log_every, max_batches=max_batches).mean_loss
 
     def train_segment(self, dataloader, *, log_every: int = 0, deadline: float | None = None) -> BatchProgress:
         """Train up to the deadline, returning only batches with completed optimizer steps."""
@@ -44,12 +48,16 @@ class Trainer:
 
     def _run_epoch(
         self, dataloader, *, training: bool, log_every: int = 0, deadline: float | None = None,
+        max_batches: int | None = None,
     ) -> BatchProgress:
         self.model.train(training)
         total_loss, total_tokens = 0.0, 0
         completed_batches = 0
         ignore_index = getattr(self.criterion, "ignore_index", -100)
         total_batches = len(dataloader) if log_every else 0
+        if max_batches is not None:
+            total_batches = min(total_batches, max_batches)
+            dataloader = islice(dataloader, max_batches)
         start = perf_counter()
         with torch.set_grad_enabled(training):
             for batch_number, batch in enumerate(dataloader, 1):
@@ -61,13 +69,14 @@ class Trainer:
                     src, tgt = batch
                 src, tgt = src.to(self.device), tgt.to(self.device)
                 decoder_input, labels = tgt[:, :-1], tgt[:, 1:]
-                token_count = labels.ne(ignore_index).sum().item()
-                if token_count == 0:
-                    raise ValueError("Batch has no valid target labels.")
                 if training:
                     self.optimizer.zero_grad()
                 # Both models receive ID tensors; model owns embeddings and masks.
                 logits = self.model(src, decoder_input)
+                labels = labels[:, :logits.size(1)]
+                token_count = labels.ne(ignore_index).sum().item()
+                if token_count == 0:
+                    raise ValueError("Batch has no valid target labels.")
                 loss = self.criterion(logits.reshape(-1, logits.size(-1)), labels.reshape(-1))
                 if not torch.isfinite(loss):
                     raise ValueError("Training/evaluation loss is not finite.")
@@ -85,8 +94,8 @@ class Trainer:
                           f"elapsed={perf_counter() - start:.1f}s", flush=True)
         return BatchProgress(total_loss, total_tokens, completed_batches)
 
-    def save_checkpoint(self, checkpoint_filename, cur_epoch, train_loss, val_loss,
-                        train_bleu, val_bleu) -> None:
+    def save_checkpoint(self, checkpoint_filename, cur_epoch, train_loss, val_loss=None,
+                        train_bleu=None, val_bleu=None) -> None:
         """Generic checkpoint; LSTMCheckpoint additionally bundles config/tokenizers."""
         path = Path(checkpoint_filename)
         path.parent.mkdir(parents=True, exist_ok=True)

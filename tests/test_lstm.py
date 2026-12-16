@@ -248,6 +248,12 @@ class LSTMIntegrationTests(unittest.TestCase):
         ids, _ = self.model.generate(self.batch[0])
         self.assertEqual([self.target.decode(row) for row in ids], ["x", "y x"])
 
+    def test_mini_epoch_stops_before_invalid_second_batch(self):
+        loss = self.trainer.train_one_epoch([self.batch, None], max_batches=1)
+        self.assertTrue(torch.isfinite(torch.tensor(loss)))
+        with self.assertRaises(ValueError):
+            self.trainer.train_one_epoch([self.batch], max_batches=0)
+
     def test_validation_loss_is_independent_of_batch_partition(self):
         whole = self.trainer.evaluate([self.batch])
         single = self.trainer.evaluate([self.collator([self.dataset[0]]), self.collator([self.dataset[1]])])
