@@ -484,6 +484,13 @@ pred_ids = translator.generate("I love learning .")
 text = loaded.target_tokenizer.decode(pred_ids)  # Tiếng Việt
 ```
 
+### Notebook huấn luyện trên Kaggle
+
+Danh sách các notebook train chính, Input cần gắn và thứ tự chạy IWSLT15/PhoMT
+được ghi tại [notebooks/README.md](notebooks/README.md). Thư mục giữ bốn notebook
+train chính; các bản pilot, benchmark và resume trùng chức năng có thể tìm lại
+trong lịch sử Git.
+
 ### Huấn luyện gần 3 triệu cặp PhoMT qua nhiều phiên Kaggle
 
 Import `notebooks/train_phomt_full.ipynb` và gắn dataset `nmt-phomt`. Notebook
