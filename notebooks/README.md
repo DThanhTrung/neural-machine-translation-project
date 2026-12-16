@@ -25,10 +25,20 @@ Với PhoMT 1 triệu cặp, một mini epoch tương ứng 32.768 lượt cặp
 
 Các file `.ipynb` trong thư mục này là notebook nguồn, không kèm toàn bộ output của các phiên Kaggle đã chạy. Việc có notebook nguồn trên GitHub không thay thế việc lưu checkpoint, tokenizer và log kết quả từ Kaggle.
 
-## Các notebook hỗ trợ
+## Các notebook dịch, đánh giá và trực quan hóa chính
 
-- Test dịch với checkpoint đã train: [demo_lstm_iwslt_phomt.ipynb](demo_lstm_iwslt_phomt.ipynb) và [demo_lstm_iwslt_phomt_beam.ipynb](demo_lstm_iwslt_phomt_beam.ipynb).
-- Đánh giá cấu hình giải mã PhoMT: [evaluate_phomt_decode_lengths.ipynb](evaluate_phomt_decode_lengths.ipynb) và [evaluate_phomt_beam_search.ipynb](evaluate_phomt_beam_search.ipynb).
-- Vẽ attention của bản dịch bằng beam search: [visualize_lstm_beam_attention.ipynb](visualize_lstm_beam_attention.ipynb).
+| Notebook | Dùng khi nào | Input cần gắn trên Kaggle |
+| --- | --- | --- |
+| [demo_lstm_iwslt_phomt_beam.ipynb](demo_lstm_iwslt_phomt_beam.ipynb) | Nhập câu tiếng Anh, dịch bằng IWSLT15/PhoMT và so sánh greedy với Beam 5 | Output của `iwsslt15trainlan3` có `best.pt` và/hoặc `trainphomtpart5` có `last.pt` |
+| [visualize_lstm_beam_attention.ipynb](visualize_lstm_beam_attention.ipynb) | Dịch ba câu mẫu bằng PhoMT, tách dấu câu cuối, dùng Beam 5 và chặn lặp cụm hai token; xuất attention PNG | Output của `trainphomtpart5` có `last.pt` |
+| [evaluate_phomt_decode_lengths.ipynb](evaluate_phomt_decode_lengths.ipynb) | So sánh giới hạn giải mã 60/100 token trên dev PhoMT rồi chấm test với cấu hình đã chọn | Dataset `nmt-phomt` và Output của `trainphomtpart5` có `last.pt`, `progress.json` |
+| [evaluate_phomt_beam_search.ipynb](evaluate_phomt_beam_search.ipynb) | So sánh greedy, beam 3 và beam 5 cho checkpoint PhoMT 1 triệu cặp | Dataset `nmt-phomt` và Output của `train1trieucapphomt` có `last.pt` |
+| [plot_iwslt15_training_history.ipynb](plot_iwslt15_training_history.ipynb) | Đọc các mốc lịch sử IWSLT15 và vẽ train loss, val loss, val BLEU | Làm theo nguồn dữ liệu và lựa chọn biểu đồ ghi ở đầu notebook |
+
+Để **test câu mới**, mở `demo_lstm_iwslt_phomt_beam.ipynb`, chạy các cell nạp checkpoint một lần, sau đó sửa danh sách `sentences` ở cell cuối và chạy lại cell đó. Notebook dịch và attention dùng checkpoint đã train, không huấn luyện lại mô hình. Có thể chọn CPU khi chỉ thử vài câu.
+
+Với notebook attention Beam 5, ảnh nằm trong `/kaggle/working/beam_attention`. Chỉnh danh sách câu ở cell cuối để dịch và vẽ các câu khác.
+
+Các bản thử giải mã khác vẫn được giữ để đối chiếu: [demo_lstm_iwslt_phomt.ipynb](demo_lstm_iwslt_phomt.ipynb) (greedy), [demo_lstm_top_p_sampling.ipynb](demo_lstm_top_p_sampling.ipynb) (sampling) và [visualize_lstm_cross_attention.ipynb](visualize_lstm_cross_attention.ipynb) (attention của greedy). Khi cần demo với beam search, dùng hai notebook đầu bảng.
 
 Các notebook pilot, benchmark và biến thể resume trùng chức năng đã được lược khỏi thư mục hiện tại. Có thể tìm lại trong lịch sử Git trước commit dọn notebook; các script Python tương ứng vẫn được giữ trong `scripts/`.
