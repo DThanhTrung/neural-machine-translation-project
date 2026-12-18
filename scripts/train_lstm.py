@@ -3,6 +3,7 @@
 import argparse
 import json
 import random
+import shutil
 from contextlib import ExitStack
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -15,6 +16,8 @@ from torch.utils.data import DataLoader, Subset
 from src.data import TokenizerStorage, create_dataloader
 from src.models import LSTMConfig, Seq2SeqLSTM
 from src.training import Trainer
+from src.training.trainer import BatchProgress
+from src.data.bucketing import bucket_training_loader
 from src.training.lstm_checkpoint import LSTMCheckpoint
 
 from .utils import evaluate_bleu_score
@@ -75,9 +78,12 @@ def main() -> None:
     parser.add_argument("--run-dir", type=Path, default=Path("artifacts/lstm"))
     parser.add_argument("--device", default="auto")
     parser.add_argument("--threads", type=int, default=1)
-    parser.add_argument("--resume", type=Path, help="Resume at the epoch after this checkpoint.")
+    parser.add_argument("--resume", type=Path, help="Continue from the saved batch or epoch.")
     parser.add_argument("--select-by", choices=("dev_loss", "dev_bleu"), default="dev_loss")
+    parser.add_argument("--save-every", type=int, default=1000, help="Checkpoint interval in batches (0 disables).")
+    parser.add_argument("--multi-gpu", action="store_true", help="Use DataParallel with multiple CUDA devices.")
     parser.add_argument("--log-every", type=int, default=0, help="Print progress every N training batches.")
+    parser.add_argument("--skip-test", action="store_true", help="Reserve test for scripts.compare_models.")
     parser.add_argument("--tensorboard", action="store_true", help="Save TensorBoard events under the run directory.")
     parser.add_argument("--epochs", type=int, help="Total epoch number to reach, including saved epochs.")
     for name in ("batch-size", "embedding-dim", "hidden-dim", "max-decode-length",
@@ -86,6 +92,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.threads < 1:
         parser.error("--threads must be positive.")
+    if args.save_every < 0:
+        parser.error("--save-every must be nonnegative.")
     if args.log_every < 0:
         parser.error("--log-every must be nonnegative.")
     if args.tensorboard:
@@ -110,12 +118,15 @@ def main() -> None:
 
     resumed_epoch = 0
     resume = None
+    state = None
     if args.resume is not None:
         output_files = ("last.pt", "best.pt", "history.jsonl", "run_config.json", "results.json")
         if any((args.run_dir / name).exists() for name in output_files):
             parser.error("--resume requires a new --run-dir to preserve prior results.")
         resume = LSTMCheckpoint.load(args.resume, device)
-        if resume.optimizer_state is None or resume.epoch < 1:
+        if resume.training_progress and "batch_progress" in resume.training_progress:
+            state = resume.training_progress
+        if resume.optimizer_state is None or (not state and resume.epoch < 1):
             parser.error("--resume requires a checkpoint with an optimizer and a completed epoch.")
         resumed_epoch = resume.epoch
         if training["epochs"] <= resumed_epoch:
@@ -140,8 +151,9 @@ def main() -> None:
         split: _create_loader(args.data_dir, split, source, target, training["batch_size"],
                               training["seed"] + (resumed_epoch if split == "train" else 0),
                               args.train_limit if split == "train" else args.eval_limit)
-        for split in ("train", "dev", "test")
+        for split in ("train", "dev", "test") if split != "test" or not args.skip_test
     }
+    loaders["train"] = bucket_training_loader(loaders["train"], training["seed"])
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=training["learning_rate"], weight_decay=training["weight_decay"]
     )
@@ -151,7 +163,13 @@ def main() -> None:
         training.update(learning_rate=group["lr"], weight_decay=group["weight_decay"])
         del resume
     trainer = Trainer(model, optimizer, torch.nn.CrossEntropyLoss(ignore_index=target.pad_id),
-                      device, training["clip_grad_norm"])
+                      device, training["clip_grad_norm"], amp=True, multi_gpu=args.multi_gpu)
+    layout = (training["seed"], training["batch_size"], len(loaders["train"].dataset), args.select_by)
+    if state and state["layout"] != layout:
+        parser.error("Use the same data, batch size, seed and selection metric to resume.")
+    progress = trainer.restore_progress(state) if state else BatchProgress(0., 0, 0)
+    training.update(precision=str(trainer.amp_dtype or torch.float32), bucketed=True, save_every=args.save_every)
+    print(f"Training precision: {training['precision']}; bucketed=True")
     args.run_dir.mkdir(parents=True, exist_ok=True)
     run_settings = {
         "model": asdict(model.config), "training": training,
@@ -168,12 +186,23 @@ def main() -> None:
     if args.select_by == "dev_bleu" and args.eval_limit is not None:
         print("Pilot only: dev BLEU checkpoint selection uses a limited evaluation set.", flush=True)
     best_score = None
+    def save_last(completed, current):
+        temporary = args.run_dir / "last.pt.tmp"
+        LSTMCheckpoint.save(temporary, model, source, target, optimizer=optimizer, epoch=completed,
+                            training_progress={**trainer.progress_state(current), "layout": layout,
+                                               "best_score": best_score})
+        temporary.replace(args.run_dir / "last.pt")
+
     with ExitStack() as logs:
         history = logs.enter_context((args.run_dir / "history.jsonl").open("w", encoding="utf-8"))
         writer = None
         if args.tensorboard:
             writer = logs.enter_context(SummaryWriter(log_dir=str(args.run_dir / "tensorboard")))
-        if args.resume is not None:
+        if state:
+            best_score = state["best_score"]
+            if best_score is not None:
+                shutil.copyfile(args.resume.with_name("best.pt"), args.run_dir / "best.pt")
+        elif args.resume is not None:
             print(f"Evaluating resumed epoch {resumed_epoch} on dev before training.", flush=True)
             baseline = _dev_record(trainer, loaders["dev"], target, resumed_epoch)
             _log_record(history, baseline, writer, optimizer.param_groups[0]["lr"])
@@ -183,22 +212,28 @@ def main() -> None:
         for epoch in range(resumed_epoch + 1, training["epochs"] + 1):
             started = perf_counter()
             print(f"Training epoch {epoch}/{training['epochs']}", flush=True)
-            train_loss = trainer.train_one_epoch(loaders["train"], log_every=args.log_every)
+            loaders["train"].batch_sampler.set_epoch(epoch - 1, progress.batches)
+            train_loss = trainer.train_one_epoch(
+                loaders["train"], log_every=args.log_every, initial=progress,
+                save_every=args.save_every, on_save=lambda current: save_last(epoch - 1, current),
+            )
+            progress = BatchProgress(0., 0, 0)
             print(f"Evaluating epoch {epoch} on dev.", flush=True)
             record = _dev_record(trainer, loaders["dev"], target, epoch, train_loss=train_loss)
             record["epoch_seconds"] = round(perf_counter() - started, 2)
             _log_record(history, record, writer, optimizer.param_groups[0]["lr"])
-            LSTMCheckpoint.save(args.run_dir / "last.pt", model, source, target,
-                                optimizer=optimizer, epoch=epoch)
             score = _selection_score(record, args.select_by)
             if best_score is None or score > best_score:
                 best_score = score
                 LSTMCheckpoint.save(args.run_dir / "best.pt", model, source, target,
                                     optimizer=optimizer, epoch=epoch)
+            save_last(epoch, progress)
+        if args.skip_test:
+            return
         # Test only after model selection; test never selects an epoch or builds vocab.
         best = LSTMCheckpoint.load(args.run_dir / "best.pt", device)
         print(f"Evaluating selected epoch {best.epoch} on test.", flush=True)
-        trainer.model = best.model
+        trainer.model = trainer.forward_model = best.model
         results = {
             "selected_epoch": best.epoch, "test_loss": trainer.evaluate(loaders["test"]),
             "test_bleu": evaluate_bleu_score(best.model, loaders["test"], target, device),

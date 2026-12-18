@@ -8,6 +8,7 @@ from time import perf_counter
 import torch
 from torch.utils.data import DataLoader, Subset
 
+from src import DEFAULT_SEED
 from src.data import TokenizerStorage, create_dataloader
 from src.training import Trainer
 from src.training.lstm_checkpoint import LSTMCheckpoint
@@ -33,7 +34,7 @@ def main():
     parser.add_argument("--batches-per-epoch", type=int, default=1024)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--hidden-dim", type=int, default=128)
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--device", default="cuda")
     args = parser.parse_args()
     if min(args.epochs, args.batches_per_epoch, args.batch_size, args.hidden_dim) < 1:

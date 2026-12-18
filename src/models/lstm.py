@@ -3,6 +3,7 @@
 import torch
 from torch import nn
 
+from src import DEFAULT_SEED
 from src.modules.lstm import LSTMDecoder, LSTMEncoder
 
 from .lstm_config import LSTMConfig
@@ -57,11 +58,7 @@ class Seq2SeqLSTM(nn.Module):
         outputs, state, padding_mask = self._encode(src, src_lengths)
         if src.size(0) != decoder_input.size(0) or src.device != decoder_input.device:
             raise ValueError("Source and target must have the same batch size and device.")
-        logits = []
-        for token in decoder_input.unbind(dim=1):
-            step_logits, state, _ = self.decoder.forward_step(token, state, outputs, padding_mask)
-            logits.append(step_logits)
-        return torch.stack(logits, dim=1)
+        return self.decoder(decoder_input, state, outputs, padding_mask)
 
     def _forbidden_generation_ids(self) -> list[int]:
         forbidden = [self.config.tgt_pad_id, self.config.bos_id]
@@ -118,7 +115,7 @@ class Seq2SeqLSTM(nn.Module):
     @torch.inference_mode()
     def sample_with_attention(
         self, src: torch.Tensor, max_len: int | None = None, *, top_p: float = 0.9,
-        temperature: float = 0.7, no_repeat_ngram_size: int = 1, seed: int = 42,
+        temperature: float = 0.7, no_repeat_ngram_size: int = 1, seed: int = DEFAULT_SEED,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Sample one translation and return its IDs and decoder-to-encoder attention."""
         if src.ndim != 2 or src.size(0) != 1:

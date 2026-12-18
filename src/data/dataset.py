@@ -39,6 +39,11 @@ class TranslationDataset(Dataset):
                 if not callable(getattr(tokenizer, "tokenize", None)):
                     raise ValueError(f"{name} tokenizer must provide tokenize() for return_tokens=True.")
 
+    def batch_length(self, index: int) -> int:
+        """Estimate padded length for the whitespace tokenizer, counting target EOS."""
+        source, target = self._pairs[index]
+        return max(len(source.split()), len(target.split()) + 1)
+
     def __len__(self) -> int:
         return len(self._pairs)
 

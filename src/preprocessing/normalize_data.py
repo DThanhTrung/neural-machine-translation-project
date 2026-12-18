@@ -2,11 +2,12 @@ import argparse
 import html
 import re
 import unicodedata
-from itertools import product
+from tempfile import TemporaryDirectory
 from pathlib import Path
 
 INPUT_DIR = Path("data/raw")
 OUTPUT_DIR = Path("data/processed")
+CORPORA = ("IWSLT_2015", "phomt_subset")
 
 ENGLISH_SPLIT_RE = re.compile(
     r"(?<=[A-Za-z])\s+(n['’]t|['’](?:s|re|ve|ll|d|m|t))\b|\b(gon|wan|got)\s+(na|ta)\b",
@@ -54,21 +55,43 @@ def normalize_file(input_path: Path, output_path: Path) -> None:
 
     print(f"[OK] {output_path}: {total_lines} lines")
 
+
+def normalize_dataset(raw: Path, output: Path) -> None:
+    """Ghép theo split, giữ nguyên thứ tự cặp và cả dòng trống của từng nguồn."""
+    sources = [raw] if (raw / "train").is_dir() else [raw / name for name in CORPORA]
+    if output.resolve().is_relative_to(raw.resolve()):
+        raise ValueError("Thư mục kết quả phải nằm ngoài dữ liệu gốc.")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output.parent) as temp:
+        staged = Path(temp)
+        for split in ("train", "dev", "test"):
+            en = Path(split) / f"{split}.en.txt"
+            vi = Path(split) / f"{split}.vi.txt"
+            (staged / split).mkdir()
+            with (
+                (staged / en).open("w", encoding="utf-8", newline="\n") as dst_en,
+                (staged / vi).open("w", encoding="utf-8", newline="\n") as dst_vi,
+            ):
+                for source in sources:
+                    with (
+                        (source / en).open(encoding="utf-8") as src_en,
+                        (source / vi).open(encoding="utf-8") as src_vi,
+                    ):
+                        for x, y in zip(src_en, src_vi, strict=True):
+                            dst_en.write(normalize_english_text(x) + "\n")
+                            dst_vi.write(normalize_vietnamese_text(y) + "\n")
+        for split in ("train", "dev", "test"):
+            (output / split).mkdir(parents=True, exist_ok=True)
+            for file in (staged / split).iterdir():
+                file.replace(output / split / file.name)
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Normalize parallel English and Vietnamese text files.")
-    parser.add_argument(
-        "--corpus", choices=("IWSLT", "PhoMT"),
-        help="Process only this corpus and write split folders directly under the output directory.",
-    )
+    parser = argparse.ArgumentParser(description="Normalize and merge aligned English–Vietnamese splits.")
+    parser.add_argument("--corpus", choices=CORPORA, help="Process only one source.")
     parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
     args = parser.parse_args()
-
-    corpora = (args.corpus,) if args.corpus else ("IWSLT", "PhoMT")
-    for corpus, split, language in product(corpora, ("train", "dev", "test"), ("en", "vi")):
-        split_path = Path(split) / f"{split}.{language}.txt"
-        output_path = split_path if args.corpus else Path(corpus) / split_path
-        normalize_file(INPUT_DIR / corpus / split_path, args.output_dir / output_path)
-
+    normalize_dataset(INPUT_DIR / args.corpus if args.corpus else INPUT_DIR, args.output_dir)
     print(f"Done: {args.output_dir}")
 
 

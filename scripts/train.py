@@ -1,7 +1,8 @@
-"""Train the Transformer on a small real corpus slice or the full IWSLT split."""
+"""Train the Transformer on a small real corpus slice or the full merged split."""
 
 from __future__ import annotations
 
+import argparse
 import random
 import json
 import time
@@ -15,6 +16,7 @@ from torch.optim import AdamW
 from torch.utils.data import DataLoader
 from tqdm import trange
 
+from src import DEFAULT_SEED
 from src.data import (
     TokenizerStorage,
     TranslationCollator,
@@ -25,7 +27,28 @@ from src.data import (
 )
 from src.models import Transformers
 from src.training import Trainer
+from src.training.trainer import BatchProgress
+from src.data.bucketing import bucket_training_loader
 from scripts.utils import evaluate_bleu_score
+
+
+def _warmup_step(optimizer, args, kwargs):
+    # GradScaler skips optimizer.step on overflow. Store the counter alongside AdamW state.
+    group = optimizer.param_groups[0]
+    group["lr_step"] += 1
+    ratio = group["lr_step"] / group["warmup_steps"]
+    group["lr"] = group["peak_lr"] * min(ratio, ratio ** -0.5)
+
+
+def configure_warmup(optimizer, warmup_steps, peak_lr, *, resume=False):
+    group = optimizer.param_groups[0]
+    if resume and (group.get("warmup_steps", 0) != warmup_steps or
+                   (warmup_steps and group.get("peak_lr") != peak_lr)):
+        raise ValueError("Resume requires the same warmup steps and peak learning rate.")
+    if warmup_steps:
+        if not resume:
+            group.update(lr_step=0, warmup_steps=warmup_steps, peak_lr=peak_lr)
+        optimizer.register_step_pre_hook(_warmup_step)
 
 
 def write_training_history(path: Path, history: dict) -> None:
@@ -55,7 +78,7 @@ def read_random_pairs(
     target_path: Path,
     limit: int,
     *,
-    seed: int | None = None,
+    seed: int | None = DEFAULT_SEED,
 ) -> list[tuple[str, str]]:
     if limit < 1:
         raise ValueError("limit must be positive.")
@@ -137,7 +160,7 @@ def make_smoke_data(
     source_tokenizer: WordTokenizer,
     target_tokenizer: WordTokenizer,
     *,
-    seed: int = 42,
+    seed: int = DEFAULT_SEED,
 ) -> DataLoader:
     pairs = read_random_pairs(source_path, target_path, sample_count, seed=seed)
     dataset = TranslationDataset(pairs, source_tokenizer, target_tokenizer)
@@ -152,8 +175,8 @@ def make_smoke_data(
 
 
 def main(
-    train_data_dir: Path = Path("data/processed/IWSLT"),
-    val_data_dir: Path = Path("data/processed/IWSLT"),
+    train_data_dir: Path = Path("data/processed"),
+    val_data_dir: Path = Path("data/processed"),
     epochs: int = 1,
     patience: int = 5,
     samples: int = 10,
@@ -163,9 +186,20 @@ def main(
     full_data: bool = True,
     output_dir: Path = Path("checkpoints/transformer-smoke"),
     resume_checkpoint: Path | None = None,
+    log_every: int = 0,
+    save_every: int = 1000,
+    multi_gpu: bool = False,
+    d_model: int = 64,
+    warmup_steps: int = 0,
+    peak_lr: float = 0.0005,
 ) -> None:
+    if warmup_steps < 0 or not 0 < peak_lr < float("inf"):
+        raise ValueError("Warmup steps must be nonnegative and peak LR must be positive and finite.")
+    if d_model not in (64, 256):
+        raise ValueError("Supported Transformer sizes are 64 and 256.")
     if (
-        epochs < 1
+        save_every < 0
+        or epochs < 1
         or patience < 1
         or batch_size < 1
         or samples < 1
@@ -203,7 +237,7 @@ def main(
     if full_data:
         train_loader = create_dataloader(
             train_source, train_target, source_tokenizer, target_tokenizer,
-            batch_size=batch_size, shuffle=True, seed=42,
+            batch_size=batch_size, shuffle=True, seed=DEFAULT_SEED,
         )
     else:
         train_loader = make_smoke_data(
@@ -215,6 +249,8 @@ def main(
             target_tokenizer,
         )
 
+    if full_data:
+        train_loader = bucket_training_loader(train_loader, DEFAULT_SEED)
     validation_loader = create_dataloader(
         validation_source,
         validation_target,
@@ -225,13 +261,33 @@ def main(
         return_tokens=True,
     )
 
-    torch.manual_seed(42)
+    torch.manual_seed(DEFAULT_SEED)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    checkpoint = None
+    num_heads = 8 if d_model == 256 else 4
+    if resume_checkpoint is not None:
+        checkpoint = torch.load(
+            resume_checkpoint,
+            map_location="cpu",
+            weights_only=True,
+        )
+        required_keys = {"model_state_dict", "optimizer_state_dict", "cur_epoch"}
+        if not required_keys.issubset(checkpoint):
+            raise ValueError(
+                "Checkpoint must contain model_state_dict, optimizer_state_dict, and cur_epoch."
+            )
+        # Older training runs used one head with the same projection shapes.
+        num_heads = checkpoint.get("num_heads", 1)
+        if checkpoint["model_state_dict"]["encoder.embedding.weight"].size(1) != d_model:
+            raise ValueError("Use the same --d-model as the saved run.")
+
+    dimensions = dict(
+        input_dim=d_model, attention_hidden_dim=d_model,
+        ffn_hidden_dim=1024 if d_model == 256 else 128,
+        num_layers=4 if d_model == 256 else 5, num_heads=num_heads,
+    )
     model = Transformers(
-        input_dim=64,
-        attention_hidden_dim=64,
-        ffn_hidden_dim=128,
-        num_layers=5,
+        **dimensions,
         dropout_p=0.1,
         tgt_vocab_size=target_tokenizer.vocab_size,
         max_len=1024,
@@ -239,43 +295,53 @@ def main(
         tgt_pad_id=target_tokenizer.pad_id,
         src_vocab_size=source_tokenizer.vocab_size,
     ).to(device)
-    optimizer = AdamW(model.parameters(), lr=3e-4, weight_decay=0.01)
+    initial_lr = peak_lr / warmup_steps if warmup_steps else 3e-4
+    optimizer = AdamW(model.parameters(), lr=initial_lr, weight_decay=0.01)
     criterion = nn.CrossEntropyLoss(ignore_index=target_tokenizer.pad_id)
-    trainer = Trainer(model, optimizer, criterion, device)
+    trainer = Trainer(model, optimizer, criterion, device, amp=True, multi_gpu=multi_gpu)
+    progress = BatchProgress(0., 0, 0)
+    layout = (DEFAULT_SEED, batch_size, len(train_loader.dataset), batches_per_epoch, full_data)
 
     start_epoch = 0
     best_bleu = -1.0
     best_val_loss = float("inf")
     best_epoch = 0
     best_model_state = None
-    if resume_checkpoint is not None:
-        checkpoint = torch.load(
-            resume_checkpoint,
-            map_location=device,
-            weights_only=False,
-        )
-        required_keys = {"model_state_dict", "optimizer_state_dict", "cur_epoch"}
-        if not required_keys.issubset(checkpoint):
-            raise ValueError(
-                "Checkpoint must contain model_state_dict, optimizer_state_dict, and cur_epoch."
-            )
+    epochs_without_improvement = 0
+    if checkpoint is not None:
         model.load_state_dict(checkpoint["model_state_dict"])
         optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
         start_epoch = int(checkpoint["cur_epoch"])
-        best_epoch = start_epoch
-        best_bleu = float(checkpoint.get("val_bleu") or -1.0)
-        saved_val_loss = checkpoint.get("val_loss")
-        if saved_val_loss is not None:
-            best_val_loss = float(saved_val_loss)
-        best_model_state = {
-            name: tensor.detach().cpu().clone()
-            for name, tensor in model.state_dict().items()
-        }
+        if start_epoch > epochs:
+            raise ValueError("Requested total epochs is below the saved epoch.")
+        best_epoch = checkpoint.get("best_epoch", start_epoch)
+        best_bleu = checkpoint.get("best_bleu", checkpoint.get("val_bleu"))
+        best_bleu = -1.0 if best_bleu is None else float(best_bleu)
+        best_model_state = checkpoint.get("best_model_state", checkpoint["model_state_dict"])
+        if checkpoint.get("val_loss") is not None:
+            best_val_loss = checkpoint.get("best_val_loss", checkpoint["val_loss"])
+        if "batch_progress" in checkpoint:
+            if checkpoint["layout"] != layout:
+                raise ValueError("Use the same data, batch size and seed to resume.")
+            progress = trainer.restore_progress(checkpoint)
+            epochs_without_improvement = checkpoint["epochs_without_improvement"]
+            best_val_loss = checkpoint["best_val_loss"]
+        elif "loader_rng" in checkpoint:
+            epochs_without_improvement = checkpoint["epochs_without_improvement"]
+            train_loader.generator.set_state(checkpoint["loader_rng"])
+            torch.set_rng_state(checkpoint["torch_rng"])
+            if device.type == "cuda" and checkpoint["cuda_rng"] is not None:
+                torch.cuda.set_rng_state(checkpoint["cuda_rng"])
+        del checkpoint
         print(
             f"Resumed from {resume_checkpoint} at epoch {start_epoch}; "
-            f"checkpoint validation BLEU={best_bleu * 100:.2f}"
+            f"best validation BLEU={best_bleu * 100:.2f}"
         )
 
+    configure_warmup(optimizer, warmup_steps, peak_lr, resume=resume_checkpoint is not None)
+    if warmup_steps:
+        print(f"Warmup + inverse sqrt: steps={warmup_steps}, peak={peak_lr}, "
+              f"completed updates={optimizer.param_groups[0]['lr_step']}")
     available_batches = len(train_loader)
     selected_batches = min(available_batches, batches_per_epoch or available_batches)
     print(
@@ -318,6 +384,7 @@ def main(
         if history["epochs"]
         else 0.0
     )
+    history["metadata"].pop("finished_at", None)
     history["metadata"].update(
         {
             "created_at": history["metadata"].get("created_at", run_started_at),
@@ -326,11 +393,12 @@ def main(
             "device": str(device),
             "gpu_name": torch.cuda.get_device_name(device) if device.type == "cuda" else None,
             "model": "Transformers",
+            "seed": DEFAULT_SEED,
+            "precision": str(trainer.amp_dtype or torch.float32),
+            "gpu_count": len(trainer.forward_model.device_ids) if isinstance(trainer.forward_model, nn.DataParallel) else int(device.type == "cuda"),
+            "bucketed": full_data, "save_every": save_every,
             "model_dimensions": {
-                "input_dim": 64,
-                "attention_hidden_dim": 64,
-                "ffn_hidden_dim": 128,
-                "num_layers": 5,
+                **dimensions,
                 "dropout": 0.1,
                 "max_len": 1024,
                 "source_vocab_size": source_tokenizer.vocab_size,
@@ -347,12 +415,17 @@ def main(
             "patience": patience,
             "early_stopping_metric": "validation_loss",
             "checkpoint_selection_metric": "validation_bleu",
-            "initial_learning_rate": optimizer.param_groups[0]["lr"],
+            "initial_learning_rate": initial_lr,
+            "lr_schedule": "warmup_inverse_sqrt" if warmup_steps else "constant",
+            "warmup_steps": warmup_steps,
+            "peak_lr": peak_lr if warmup_steps else initial_lr,
             "weight_decay": 0.01,
             "gradient_clip_norm": 1.0,
             "train_loss_aggregation": "token-weighted mean",
             "validation_loss_aggregation": "token-weighted mean",
-            "bleu_interval_epochs": 10,
+            "bleu_interval_epochs": 1,
+            "dev_decoding": "greedy",
+            "max_new_tokens": 128,
             "bleu_first_epoch": 1,
         }
     )
@@ -360,7 +433,21 @@ def main(
     history_records_before_run = len(history["epochs"])
     run_started_clock = time.perf_counter()
 
-    epochs_without_improvement = 0
+    def save_last(completed, current, loss, dev_loss=None, dev_bleu=None):
+        temporary = output_dir / "last.pt.tmp"
+        torch.save({
+            **trainer.progress_state(current), "layout": layout,
+            "cur_epoch": completed, "num_heads": num_heads, "d_model": d_model,
+            "model_state_dict": model.state_dict(), "optimizer_state_dict": optimizer.state_dict(),
+            "train_loss": loss, "val_loss": dev_loss, "val_bleu": dev_bleu,
+            "best_model_state": best_model_state, "best_epoch": best_epoch,
+            "best_bleu": best_bleu, "best_val_loss": best_val_loss,
+            "epochs_without_improvement": epochs_without_improvement,
+        }, temporary)
+        temporary.replace(output_dir / "last.pt")
+
+    print(f"Training precision: {trainer.amp_dtype or torch.float32}; bucketed={full_data}; "
+          f"GPUs={history['metadata']['gpu_count']}; {dimensions}")
     stopped_early = False
     for epoch in trange(start_epoch, epochs, desc="Training"):
         epoch_started_clock = time.perf_counter()
@@ -377,16 +464,26 @@ def main(
                 batch_size,
                 source_tokenizer,
                 target_tokenizer,
-                seed=42 + epoch,
+                seed=DEFAULT_SEED + epoch,
             )
             print(f"Resampled smoke training subset for epoch {epoch + 1}; tokenizer unchanged.")
 
+        if full_data:
+            train_loader.batch_sampler.set_epoch(epoch, progress.batches)
+        offset = progress.batches
         epoch_loader = (
             train_loader
             if batches_per_epoch is None
-            else LimitedBatches(train_loader, batches_per_epoch)
+            else LimitedBatches(train_loader, batches_per_epoch - offset)
         )
-        train_loss = trainer.train_one_epoch(epoch_loader)
+        print(f"Epoch {epoch + 1}/{epochs}", flush=True)
+        train_loss = trainer.train_one_epoch(
+            epoch_loader, log_every=log_every, initial=progress,
+            save_every=save_every if full_data else 0,
+            on_save=lambda state: save_last(epoch, state, state.mean_loss),
+        )
+        progress = BatchProgress(0., 0, 0)
+        print("Validating loss and greedy BLEU...", flush=True)
         val_loss = trainer.evaluate(validation_loader)
 
         if val_loss < best_val_loss:
@@ -397,38 +494,34 @@ def main(
             epochs_without_improvement += 1
             val_loss_improved = False
 
-        validation_bleu = None
         bleu_improved = False
-        if epoch % 10 == 0 :
-            validation_bleu = evaluate_bleu_score(
-                model, validation_loader, target_tokenizer, device,
-                generate_kwargs={"bos_id": target_tokenizer.bos_id, "eos_id": target_tokenizer.eos_id},
-            )
-            print(
-                f"epoch {epoch + 1}/{epochs} - train loss: {train_loss:.4f}; "
-                f"validation loss: {val_loss:.4f}; "
-                f"validation BLEU: {validation_bleu * 100:.2f}"
-            )
+        validation_bleu = evaluate_bleu_score(
+            model, validation_loader, target_tokenizer, device,
+            max_len=129,  # BOS plus 128 generated tokens, matching the LSTM evaluation.
+            generate_kwargs={"bos_id": target_tokenizer.bos_id, "eos_id": target_tokenizer.eos_id,
+                             "num_beams": 1},
+        )
+        print(
+            f"epoch {epoch + 1}/{epochs} - train loss: {train_loss:.4f}; "
+            f"validation loss: {val_loss:.4f}; "
+            f"validation BLEU: {validation_bleu * 100:.2f}"
+        )
 
-            if validation_bleu > best_bleu:
-                best_bleu = validation_bleu
-                best_epoch = epoch + 1
-                bleu_improved = True
-                best_model_state = {
-                    name: tensor.detach().cpu().clone()
-                    for name, tensor in model.state_dict().items()
-                }
-                trainer.save_checkpoint(
-                    str(output_dir / "best.pt"),
-                    cur_epoch=best_epoch,
-                    train_loss=train_loss,
-                    val_loss=val_loss,
-                    val_bleu=best_bleu,
-                )
-        else:
-            print(
-                f"epoch {epoch + 1}/{epochs} - train loss: {train_loss:.4f}; "
-                f"validation loss: {val_loss:.4f}"
+        if validation_bleu > best_bleu:
+            best_bleu = validation_bleu
+            best_epoch = epoch + 1
+            bleu_improved = True
+            best_model_state = {
+                name: tensor.detach().cpu().clone()
+                for name, tensor in model.state_dict().items()
+            }
+            trainer.save_checkpoint(
+                str(output_dir / "best.pt"),
+                cur_epoch=best_epoch,
+                num_heads=num_heads,
+                train_loss=train_loss,
+                val_loss=val_loss,
+                val_bleu=best_bleu,
             )
 
         should_stop = epochs_without_improvement >= patience
@@ -440,7 +533,7 @@ def main(
                 "validation_bleu": validation_bleu,
                 "bleu_evaluated": validation_bleu is not None,
                 "learning_rate": optimizer.param_groups[0]["lr"],
-                "train_batches": len(epoch_loader),
+                "train_batches": len(epoch_loader) + offset,
                 "validation_batches": len(validation_loader),
                 "train_samples": len(train_loader.dataset),
                 "validation_samples": len(validation_loader.dataset),
@@ -457,6 +550,9 @@ def main(
         )
         history["metadata"]["last_updated_at"] = datetime.now(timezone.utc).isoformat()
         write_training_history(history_path, history)
+
+        save_last(epoch + 1, progress, train_loss, val_loss, validation_bleu)
+        print(f"Saved last.pt at epoch {epoch + 1}", flush=True)
 
         if should_stop:
             print(
@@ -485,19 +581,22 @@ def main(
 
 
 if __name__ == "__main__":
-    IWSLT_PATH = Path("data/processed/IWSLT")
-    PHOMT_PATH = Path("data/processed/PhoMT")
-
-    main(
-        train_data_dir=PHOMT_PATH,
-        val_data_dir=PHOMT_PATH,
-        epochs=10,
-        patience=10,
-        samples=100_000,
-        batch_size=16,
-        resample_every=0,
-        batches_per_epoch=256,
-        full_data=True,
-        output_dir=Path("checkpoints/transformer-smoke"),
-        resume_checkpoint=None,
-    )
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-dir", type=Path, default=Path("data/processed"))
+    parser.add_argument("--output-dir", type=Path, default=Path("checkpoints/transformer"))
+    parser.add_argument("--epochs", type=int, default=10)
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--d-model", type=int, choices=(64, 256), default=64,
+                        help="64 for the original model or 256 for 4 layers, 8 heads and FFN 1024.")
+    parser.add_argument("--warmup-steps", type=int, default=0, help="Linear warmup then inverse sqrt decay. Zero keeps LR fixed.")
+    parser.add_argument("--peak-lr", type=float, default=0.0005, help="Peak learning rate when warmup is enabled.")
+    parser.add_argument("--resume", type=Path)
+    parser.add_argument("--save-every", type=int, default=1000, help="Checkpoint interval in batches (0 disables).")
+    parser.add_argument("--multi-gpu", action="store_true", help="Use DataParallel with multiple CUDA devices.")
+    parser.add_argument("--log-every", type=int, default=100)
+    args = parser.parse_args()
+    main(train_data_dir=args.data_dir, val_data_dir=args.data_dir, epochs=args.epochs,
+         patience=10, batch_size=args.batch_size, output_dir=args.output_dir,
+         resume_checkpoint=args.resume, log_every=args.log_every,
+         save_every=args.save_every, multi_gpu=args.multi_gpu, d_model=args.d_model,
+         warmup_steps=args.warmup_steps, peak_lr=args.peak_lr)

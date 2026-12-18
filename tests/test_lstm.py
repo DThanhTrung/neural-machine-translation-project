@@ -35,6 +35,15 @@ class LSTMTests(unittest.TestCase):
         self.src = torch.tensor([[0, 1, 8], [2, 3, 4]])
         self.decoder_input = torch.tensor([[10, 2, 3], [10, 4, 5]])
 
+    def test_teacher_forcing_matches_stepwise_logits(self):
+        self.model.eval()
+        outputs, state, mask = self.model._encode(self.src, None)
+        expected = []
+        for token in self.decoder_input.unbind(1):
+            logits, state, _ = self.model.decoder.forward_step(token, state, outputs, mask)
+            expected.append(logits)
+        torch.testing.assert_close(self.model(self.src, self.decoder_input), torch.stack(expected, dim=1))
+
     def test_forward_backward_reaches_encoder_attention_and_decoder(self):
         logits = self.model(self.src, self.decoder_input)
         self.assertEqual(logits.shape, (2, 3, 15))

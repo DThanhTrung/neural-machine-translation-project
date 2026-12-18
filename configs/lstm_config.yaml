@@ -11,4 +11,4 @@ training:
   weight_decay: 0.01
   clip_grad_norm: 1.0
   epochs: 10
-  seed: 42
+  seed: 36

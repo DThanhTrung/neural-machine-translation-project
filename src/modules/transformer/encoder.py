@@ -24,6 +24,11 @@ class Encoder(nn.Module):
         num_layers: int,
         dropout_p: float = 0.3,
         max_len: int = 1024,
+        num_heads: int = 1,
+        activation: str = "relu",
+        scale_embedding: bool = False,
+        interleaved_pe: bool = True,
+        attention_dropout_p: float = 0.0,
     ) -> None:
         """Khởi tạo các cặp self-attention và FFN.
 
@@ -35,22 +40,41 @@ class Encoder(nn.Module):
             ffn_hidden_dim: Số chiều ẩn của FFN.
             num_layers: Số encoder layer.
             dropout_p: Xác suất dropout.
+            max_len: Độ dài câu tối đa cho positional encoding.
+            num_heads: Số head của self-attention.
+            activation: Hàm kích hoạt của FFN (``relu``, ``gelu``, ``silu``).
+            scale_embedding: Có nhân embedding với ``sqrt(input_dim)`` hay không.
+            interleaved_pe: Bố cục sin/cos của positional encoding.
+            attention_dropout_p: Xác suất dropout của attention weights.
         """
         super().__init__()
+        self.input_dim = input_dim
+        self.scale_embedding = scale_embedding
         self.embedding = nn.Embedding(
             num_embeddings=source_vocab_size,
             embedding_dim=input_dim,
             padding_idx=src_pad_id,
         )
-        self.positional_encoding = PositionalEncoding(input_dim, max_len)
+        self.positional_encoding = PositionalEncoding(
+            input_dim, max_len, interleaved=interleaved_pe
+        )
+        self.embed_dropout = nn.Dropout(dropout_p) if scale_embedding else nn.Identity()
         self.layers = nn.ModuleList(
             [
                 nn.ModuleDict(
                     {
                         "self_attention": SelfAttention(
-                            input_dim, attention_hidden_dim
+                            input_dim,
+                            attention_hidden_dim,
+                            num_heads=num_heads,
+                            dropout_p=attention_dropout_p,
                         ),
-                        "ffn": FFN(input_dim, ffn_hidden_dim, dropout_p),
+                        "ffn": FFN(
+                            input_dim,
+                            ffn_hidden_dim,
+                            dropout_p,
+                            activation=activation,
+                        ),
                         "attention_norm": nn.LayerNorm(input_dim),
                         "ffn_norm": nn.LayerNorm(input_dim),
                         "dropout": nn.Dropout(dropout_p),
@@ -59,7 +83,6 @@ class Encoder(nn.Module):
                 for _ in range(num_layers)
             ]
         )
-
 
     def forward(
         self,
@@ -74,7 +97,11 @@ class Encoder(nn.Module):
         if src_mask is not None:
             src_mask = src_mask[..., :max_len]
 
-        x = self.positional_encoding(self.embedding(source_tokens))
+        emb = self.embedding(source_tokens)
+        if self.scale_embedding:
+            emb = emb * (self.input_dim ** 0.5)
+        x = self.embed_dropout(self.positional_encoding(emb))
+
         final_attention = None
         for layer_index, layer in enumerate(self.layers):
             is_final_layer = layer_index == len(self.layers) - 1

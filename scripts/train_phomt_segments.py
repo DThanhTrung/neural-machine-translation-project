@@ -10,6 +10,7 @@ from time import perf_counter
 import torch
 from torch.utils.data import DataLoader, Subset
 
+from src import DEFAULT_SEED
 from src.data import TokenizerStorage
 from src.models import LSTMConfig, Seq2SeqLSTM
 from src.training import Trainer
@@ -133,7 +134,7 @@ def main():
     parser.add_argument("--evaluate", action="store_true")
     parser.add_argument("--tensorboard", action="store_true")
     parser.add_argument("--device", default="cuda")
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--hidden-dim", type=int, default=128)
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--eval-batch-size", type=int, default=1)

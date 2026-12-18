@@ -25,6 +25,11 @@ class Decoder(nn.Module):
         num_layers: int,
         dropout_p: float = 0.3,
         max_len: int = 1024,
+        num_heads: int = 1,
+        activation: str = "relu",
+        scale_embedding: bool = False,
+        interleaved_pe: bool = True,
+        attention_dropout_p: float = 0.0,
     ) -> None:
         """Khởi tạo các decoder layer.
 
@@ -36,14 +41,25 @@ class Decoder(nn.Module):
             ffn_hidden_dim: Số chiều ẩn của FFN.
             num_layers: Số decoder layer.
             dropout_p: Xác suất dropout.
+            max_len: Độ dài câu tối đa cho positional encoding.
+            num_heads: Số head của attention.
+            activation: Hàm kích hoạt của FFN (``relu``, ``gelu``, ``silu``).
+            scale_embedding: Có nhân embedding với ``sqrt(input_dim)`` hay không.
+            interleaved_pe: Bố cục sin/cos của positional encoding.
+            attention_dropout_p: Xác suất dropout của attention weights.
         """
         super().__init__()
+        self.input_dim = input_dim
+        self.scale_embedding = scale_embedding
         self.embedding = nn.Embedding(
             num_embeddings=target_vocab_size,
             embedding_dim=input_dim,
             padding_idx=tgt_pad_id,
         )
-        self.positional_encoding = PositionalEncoding(input_dim, max_len)
+        self.positional_encoding = PositionalEncoding(
+            input_dim, max_len, interleaved=interleaved_pe
+        )
+        self.embed_dropout = nn.Dropout(dropout_p) if scale_embedding else nn.Identity()
         self.layers = nn.ModuleList(
             [
                 nn.ModuleDict(
@@ -52,9 +68,21 @@ class Decoder(nn.Module):
                             input_dim,
                             attention_hidden_dim,
                             causal_masked=True,
+                            num_heads=num_heads,
+                            dropout_p=attention_dropout_p,
                         ),
-                        "cross_attention": CrossAttention(input_dim, attention_hidden_dim),
-                        "ffn": FFN(input_dim, ffn_hidden_dim, dropout_p),
+                        "cross_attention": CrossAttention(
+                            input_dim,
+                            attention_hidden_dim,
+                            num_heads=num_heads,
+                            dropout_p=attention_dropout_p,
+                        ),
+                        "ffn": FFN(
+                            input_dim,
+                            ffn_hidden_dim,
+                            dropout_p,
+                            activation=activation,
+                        ),
                         "self_attention_norm": nn.LayerNorm(input_dim),
                         "cross_attention_norm": nn.LayerNorm(input_dim),
                         "ffn_norm": nn.LayerNorm(input_dim),
@@ -64,7 +92,6 @@ class Decoder(nn.Module):
                 for _ in range(num_layers)
             ]
         )
-
 
     def forward(
         self,
@@ -82,6 +109,7 @@ class Decoder(nn.Module):
             encoder_outputs: Biểu diễn source do encoder tạo ra.
             tgt_mask: Mask target của batch hiện tại.
             src_mask: Mask source dùng cho cross-attention.
+            return_attention: Nếu ``True``, trả thêm self-attention và cross-attention tầng cuối.
         """
         max_len = self.positional_encoding.encoding.shape[1]
         target_tokens = target_tokens[:, :max_len]
@@ -90,7 +118,11 @@ class Decoder(nn.Module):
         if src_mask is not None:
             src_mask = src_mask[..., :encoder_outputs.size(1)]
 
-        x = self.positional_encoding(self.embedding(target_tokens))
+        emb = self.embedding(target_tokens)
+        if self.scale_embedding:
+            emb = emb * (self.input_dim ** 0.5)
+        x = self.embed_dropout(self.positional_encoding(emb))
+
         final_self_attention = None
         final_cross_attention = None
         for layer_index, layer in enumerate(self.layers):

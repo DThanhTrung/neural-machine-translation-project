@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Optional
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Optional
 
 import torch
+import torch.nn.functional as F
 from torch import Tensor, nn
 
 from ..modules.transformer import (
@@ -28,6 +32,13 @@ class Transformers(nn.Module):
         src_pad_id: int,
         tgt_pad_id: int,
         src_vocab_size: int,
+        *,
+        num_heads: int = 1,
+        activation: str = "relu",
+        scale_embedding: bool = False,
+        interleaved_pe: bool = True,
+        attention_dropout_p: float = 0.0,
+        decoder_start_token_id: Optional[int] = None,
     ) -> None:
         """Khởi tạo toàn bộ module và projection ra vocabulary target.
 
@@ -40,12 +51,21 @@ class Transformers(nn.Module):
             tgt_vocab_size: Kích thước vocabulary target.
             src_vocab_size: Kích thước vocabulary source.
             max_len: Độ dài câu lớn nhất cho positional encoding.
+            num_heads: Số head của multi-head attention.
+            activation: Hàm kích hoạt FFN (``relu``, ``gelu``, ``silu``).
+            scale_embedding: Có nhân embedding với ``sqrt(input_dim)`` hay không.
+            interleaved_pe: Bố cục sin/cos của positional encoding.
+            attention_dropout_p: Xác suất dropout trên attention weights.
+            decoder_start_token_id: Token bắt đầu decoder (mặc định None).
         """
         super().__init__()
         self.src_pad_id = src_pad_id
         self.tgt_pad_id = tgt_pad_id
         self.input_dim = input_dim
         self.tgt_vocab_size = tgt_vocab_size
+        self.max_len = max_len
+        self.decoder_start_token_id = decoder_start_token_id
+
         self.encoder = Encoder(
             input_dim,
             src_vocab_size,
@@ -55,6 +75,11 @@ class Transformers(nn.Module):
             num_layers,
             dropout_p,
             max_len,
+            num_heads=num_heads,
+            activation=activation,
+            scale_embedding=scale_embedding,
+            interleaved_pe=interleaved_pe,
+            attention_dropout_p=attention_dropout_p,
         )
         self.decoder = Decoder(
             input_dim,
@@ -65,23 +90,204 @@ class Transformers(nn.Module):
             num_layers,
             dropout_p,
             max_len,
+            num_heads=num_heads,
+            activation=activation,
+            scale_embedding=scale_embedding,
+            interleaved_pe=interleaved_pe,
+            attention_dropout_p=attention_dropout_p,
         )
 
-        self.weight_linear_output = nn.Parameter(torch.empty(input_dim, tgt_vocab_size))
-        self.bias_linear_output = nn.Parameter(torch.zeros(tgt_vocab_size))
+        self.output_proj = nn.Linear(input_dim, tgt_vocab_size)
+        nn.init.xavier_uniform_(self.output_proj.weight)
+        nn.init.zeros_(self.output_proj.bias)
 
-        nn.init.xavier_uniform_(self.weight_linear_output)
+    @staticmethod
+    def _convert_legacy_state_dict(
+        state_dict: Mapping[str, Any],
+    ) -> Mapping[str, Any]:
+        """Chuyển đổi state_dict viết tay cũ (Wq/Wk/Wv/weight_linear_output) sang MultiHeadAttention/nn.Linear."""
+        has_legacy_keys = "weight_linear_output" in state_dict or any(
+            key.endswith(".Wq") for key in state_dict
+        )
+        if not has_legacy_keys:
+            return state_dict
 
+        converted: dict[str, Any] = dict(state_dict)
+
+        if "weight_linear_output" in converted:
+            converted["output_proj.weight"] = converted.pop("weight_linear_output").T.contiguous()
+        if "bias_linear_output" in converted:
+            converted["output_proj.bias"] = converted.pop("bias_linear_output")
+
+        legacy_attn_prefixes = [
+            key[: -len(".Wq")] for key in list(converted) if key.endswith(".Wq")
+        ]
+        for prefix in legacy_attn_prefixes:
+            wq = converted.pop(f"{prefix}.Wq")
+            bq = converted.pop(f"{prefix}.bq")
+            wk = converted.pop(f"{prefix}.Wk")
+            bk = converted.pop(f"{prefix}.bk")
+            wv = converted.pop(f"{prefix}.Wv")
+            bv = converted.pop(f"{prefix}.bv")
+
+            converted[f"{prefix}.mha.in_proj_weight"] = torch.cat(
+                (wq.T, wk.T, wv.T), dim=0
+            ).contiguous()
+            converted[f"{prefix}.mha.in_proj_bias"] = torch.cat(
+                (bq, bk, bv), dim=0
+            ).contiguous()
+
+            wo_key = f"{prefix}.Wo"
+            bo_key = f"{prefix}.bo"
+            if wo_key in converted:
+                converted[f"{prefix}.mha.out_proj.weight"] = converted.pop(wo_key).T.contiguous()
+                converted[f"{prefix}.mha.out_proj.bias"] = converted.pop(bo_key)
+            else:
+                embed_dim = wq.shape[0]
+                converted[f"{prefix}.mha.out_proj.weight"] = torch.eye(
+                    embed_dim, dtype=wq.dtype, device=wq.device
+                )
+                converted[f"{prefix}.mha.out_proj.bias"] = torch.zeros(
+                    embed_dim, dtype=bq.dtype, device=bq.device
+                )
+
+        return converted
+
+    def load_state_dict(
+        self,
+        state_dict: Mapping[str, Any],
+        strict: bool = True,
+        assign: bool = False,
+    ):
+        """Nạp state_dict, tự động ánh xạ nếu là checkpoint viết tay cũ."""
+        state_dict = self._convert_legacy_state_dict(state_dict)
+        return super().load_state_dict(state_dict, strict=strict, assign=assign)
+
+    @classmethod
+    def from_marian_dir(
+        cls,
+        model_dir: str | Path,
+        device: str | torch.device = "cpu",
+    ) -> "Transformers":
+        """Khởi tạo ``Transformers`` và nạp trực tiếp trọng số Marian từ ``config.json`` + ``model.safetensors``."""
+        from safetensors.torch import load_file
+
+        model_dir = Path(model_dir)
+        cfg = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
+        if cfg["encoder_layers"] != cfg["decoder_layers"]:
+            raise ValueError("Chỉ hỗ trợ encoder_layers == decoder_layers.")
+        if cfg["encoder_attention_heads"] != cfg["decoder_attention_heads"]:
+            raise ValueError("Chỉ hỗ trợ encoder_attention_heads == decoder_attention_heads.")
+        if cfg["encoder_ffn_dim"] != cfg["decoder_ffn_dim"]:
+            raise ValueError("Chỉ hỗ trợ encoder_ffn_dim == decoder_ffn_dim.")
+
+        vocab_size = int(cfg["vocab_size"])
+        pad_id = int(cfg["pad_token_id"])
+        model = cls(
+            input_dim=int(cfg["d_model"]),
+            attention_hidden_dim=int(cfg["d_model"]),
+            ffn_hidden_dim=int(cfg["encoder_ffn_dim"]),
+            num_layers=int(cfg["encoder_layers"]),
+            dropout_p=float(cfg.get("dropout", 0.1)),
+            tgt_vocab_size=vocab_size,
+            max_len=int(cfg["max_position_embeddings"]),
+            src_pad_id=pad_id,
+            tgt_pad_id=pad_id,
+            src_vocab_size=vocab_size,
+            num_heads=int(cfg["encoder_attention_heads"]),
+            activation=str(cfg.get("activation_function", "gelu")),
+            scale_embedding=bool(cfg.get("scale_embedding", True)),
+            interleaved_pe=False,
+            attention_dropout_p=float(cfg.get("attention_dropout", 0.0)),
+            decoder_start_token_id=int(cfg.get("decoder_start_token_id", pad_id)),
+        )
+
+        sd = load_file(str(model_dir / "model.safetensors"))
+        used_keys: set[str] = set()
+
+        def take(key: str) -> Tensor:
+            used_keys.add(key)
+            return sd[key]
+
+        def load_attn(module: nn.Module, prefix: str) -> None:
+            in_proj_weight = torch.cat(
+                (
+                    take(f"{prefix}.q_proj.weight"),
+                    take(f"{prefix}.k_proj.weight"),
+                    take(f"{prefix}.v_proj.weight"),
+                ),
+                dim=0,
+            )
+            in_proj_bias = torch.cat(
+                (
+                    take(f"{prefix}.q_proj.bias"),
+                    take(f"{prefix}.k_proj.bias"),
+                    take(f"{prefix}.v_proj.bias"),
+                ),
+                dim=0,
+            )
+            module.mha.in_proj_weight.copy_(in_proj_weight)
+            module.mha.in_proj_bias.copy_(in_proj_bias)
+            module.mha.out_proj.weight.copy_(take(f"{prefix}.out_proj.weight"))
+            module.mha.out_proj.bias.copy_(take(f"{prefix}.out_proj.bias"))
+
+        def load_ln(module: nn.LayerNorm, prefix: str) -> None:
+            module.weight.copy_(take(f"{prefix}.weight"))
+            module.bias.copy_(take(f"{prefix}.bias"))
+
+        def load_ffn(module: nn.Module, prefix: str) -> None:
+            module.weight_up.copy_(take(f"{prefix}.fc1.weight").T)
+            module.bias_up.copy_(take(f"{prefix}.fc1.bias"))
+            module.weight_down.copy_(take(f"{prefix}.fc2.weight").T)
+            module.bias_down.copy_(take(f"{prefix}.fc2.bias"))
+
+        with torch.no_grad():
+            shared = take("model.shared.weight")
+            model.encoder.embedding.weight.copy_(shared)
+            model.decoder.embedding.weight.copy_(shared)
+            model.output_proj.weight.copy_(shared)
+
+            if "final_logits_bias" in sd:
+                model.output_proj.bias.copy_(take("final_logits_bias").squeeze(0))
+            else:
+                model.output_proj.bias.zero_()
+
+            for i, layer in enumerate(model.encoder.layers):
+                p = f"model.encoder.layers.{i}"
+                load_attn(layer["self_attention"], f"{p}.self_attn")
+                load_ln(layer["attention_norm"], f"{p}.self_attn_layer_norm")
+                load_ffn(layer["ffn"], p)
+                load_ln(layer["ffn_norm"], f"{p}.final_layer_norm")
+
+            for i, layer in enumerate(model.decoder.layers):
+                p = f"model.decoder.layers.{i}"
+                load_attn(layer["self_attention"], f"{p}.self_attn")
+                load_ln(layer["self_attention_norm"], f"{p}.self_attn_layer_norm")
+                load_attn(layer["cross_attention"], f"{p}.encoder_attn")
+                load_ln(layer["cross_attention_norm"], f"{p}.encoder_attn_layer_norm")
+                load_ffn(layer["ffn"], p)
+                load_ln(layer["ffn_norm"], f"{p}.final_layer_norm")
+
+        ignorable_aliases = {
+            "model.encoder.embed_tokens.weight",
+            "model.decoder.embed_tokens.weight",
+            "model.encoder.embed_positions.weight",
+            "model.decoder.embed_positions.weight",
+            "lm_head.weight",
+        }
+        unused = set(sd.keys()) - used_keys - ignorable_aliases
+        if unused:
+            raise ValueError(f"Có tensor chưa được ánh xạ từ safetensors: {sorted(unused)}")
+
+        return model.to(device).eval()
 
     def make_src_mask(self, source_tokens: Tensor) -> Tensor:
         """Tạo mask padding cho token source."""
-        return (self.src_pad_id == source_tokens)
-
+        return self.src_pad_id == source_tokens
 
     def make_tgt_mask(self, target_tokens: Tensor) -> Tensor:
-        """Tạo mask padding kết hợp causal mask cho token target."""
-        return (self.tgt_pad_id == target_tokens)
-
+        """Tạo mask padding cho token target."""
+        return self.tgt_pad_id == target_tokens
 
     def encode(
         self,
@@ -96,7 +302,6 @@ class Transformers(nn.Module):
             src_mask=src_mask,
             return_attention=return_attention,
         )
-
 
     def decode(
         self,
@@ -116,7 +321,6 @@ class Transformers(nn.Module):
             return_attention=return_attention,
         )
 
-
     def forward(
         self,
         source_tokens: Tensor,
@@ -132,7 +336,7 @@ class Transformers(nn.Module):
 
         encoder_output = self.encode(
             source_tokens=source_tokens,
-            src_mask=src_mask
+            src_mask=src_mask,
         )
         decoder_output = self.decode(
             target_tokens=target_tokens,
@@ -140,9 +344,63 @@ class Transformers(nn.Module):
             tgt_mask=tgt_mask,
             src_mask=src_mask,
         )
+        return self.output_proj(decoder_output)
 
-        return (decoder_output @ self.weight_linear_output + 
-                self.bias_linear_output)
+    @torch.no_grad()
+    def _beam_search(
+        self,
+        encoder_outputs: Tensor,
+        src_mask: Tensor,
+        bos_id: int,
+        eos_id: int,
+        max_len: int,
+        num_beams: int,
+        length_penalty: float,
+    ) -> Tensor:
+        """Xếp hạng cả câu đã kết thúc và câu còn hoạt động trong cùng một beam."""
+        batch = encoder_outputs.size(0)
+        vocab = self.tgt_vocab_size
+        width = min(num_beams, vocab - len({bos_id, self.tgt_pad_id} - {eos_id}))
+        memory = encoder_outputs.repeat_interleave(width, dim=0)
+        padding = src_mask.repeat_interleave(width, dim=0)
+        sequences = torch.full((batch, width, 1), bos_id, dtype=torch.long, device=src_mask.device)
+        scores = torch.full((batch, width), -torch.inf, device=src_mask.device)
+        scores[:, 0] = 0.0
+        lengths = torch.zeros_like(scores)
+        finished = torch.zeros_like(scores, dtype=torch.bool)
+
+        for _ in range(max_len - 1):
+            decoded = self.decode(sequences.flatten(0, 1), memory, src_mask=padding)
+            logits = self.output_proj(decoded[:, -1]).view(batch, width, vocab)
+            for special in (bos_id, self.tgt_pad_id):
+                if special != eos_id:
+                    logits[:, :, special] = -torch.inf
+
+            # Beam rộng 1 là greedy. Giữ nguyên điểm và độ dài sau EOS.
+            lengths = lengths + (~finished)
+            if width == 1:
+                token = logits.argmax(-1).masked_fill(finished, self.tgt_pad_id)
+            else:
+                log_probs = F.log_softmax(logits.float(), dim=-1)
+                log_probs.masked_fill_(finished.unsqueeze(-1), -torch.inf)
+                log_probs[:, :, self.tgt_pad_id].masked_fill_(finished, 0.0)
+                candidates = scores.unsqueeze(-1) + log_probs
+                penalty = ((5.0 + lengths) / 6.0).pow(length_penalty)
+                ranked = candidates / penalty.unsqueeze(-1)
+                chosen = ranked.flatten(1).topk(width, dim=1).indices
+                parent, token = chosen // vocab, chosen % vocab
+                scores = candidates.flatten(1).gather(1, chosen)
+                lengths = lengths.gather(1, parent)
+                finished = finished.gather(1, parent)
+                sequences = sequences.gather(1, parent.unsqueeze(-1).expand_as(sequences))
+
+            sequences = torch.cat((sequences, token.unsqueeze(-1)), dim=-1)
+            finished |= token.eq(eos_id)
+            if finished.all():
+                break
+
+        # Các beam phụ có thể chạy lâu hơn câu được chọn.
+        return sequences[:, 0, :1 + int(lengths[:, 0].max())]
 
     @torch.no_grad()
     def generate(
@@ -152,29 +410,33 @@ class Transformers(nn.Module):
         eos_id: int,
         max_len: int = 128,
         *,
+        num_beams: Optional[int] = None,
         k: int = 4,
         length_penalty: float = 0.6,
         return_attentions: bool = False,
     ) -> Tensor | tuple[Tensor, dict[str, Tensor]]:
-        """Sinh target bằng beam search từ source token IDs.
+        """Sinh target tự hồi quy từ source token IDs (hỗ trợ greedy, beam search và trả attention).
 
-        Trả tensor ``(batch_size, generated_length)`` có chứa ``bos_id``.
-        ``k`` là số giả thuyết được giữ lại ở mỗi bước. Nếu
-        ``return_attentions=True``, trả thêm attention của giả thuyết tốt nhất.
-        ``max_len`` tính cả BOS; ``length_penalty`` điều chỉnh thiên lệch về câu ngắn.
+        Trả về tensor ``(batch_size, generated_length)`` có chứa ``bos_id``.
+        ``num_beams`` (nếu truyền) được ưu tiên hơn ``k``. ``max_len`` tính cả token bắt đầu.
         """
         if max_len < 1:
             raise ValueError("max_len phải lớn hơn hoặc bằng 1")
-        if not isinstance(k, int) or isinstance(k, bool) or k < 1:
-            raise ValueError("k phải là số nguyên dương")
+        beam_count = k if num_beams is None else num_beams
+        if not isinstance(beam_count, int) or isinstance(beam_count, bool) or beam_count < 1:
+            raise ValueError("num_beams / k phải là số nguyên dương")
         if length_penalty < 0:
             raise ValueError("length_penalty không được âm")
+
+        effective_max_len = min(max_len, self.max_len)
 
         was_training = self.training
         self.eval()
         try:
             if src_tokens.ndim != 2:
                 src_tokens = src_tokens[None, :]
+            if src_tokens.size(1) > self.max_len:
+                src_tokens = src_tokens[:, : self.max_len]
 
             src_mask = self.make_src_mask(src_tokens)
             encoder_result = self.encode(
@@ -182,136 +444,33 @@ class Transformers(nn.Module):
                 src_mask=src_mask,
                 return_attention=return_attentions,
             )
+
             if return_attentions:
-                encoder_outputs, source_self_attention = encoder_result
+                encoder_outputs, source_attention = encoder_result
             else:
                 encoder_outputs = encoder_result
-
-            batch_size = src_tokens.size(0)
-            best_hypotheses = []
-            for batch_index in range(batch_size):
-                # Each hypothesis is (tokens, log probability, self-attention rows,
-                # cross-attention rows, finished).
-                beams = [(
-                    torch.tensor([bos_id], dtype=torch.long, device=src_tokens.device),
-                    0.0,
-                    [],
-                    [],
-                    False,
-                )]
-                source_output = encoder_outputs[batch_index : batch_index + 1]
-                source_mask = src_mask[batch_index : batch_index + 1]
-
-                for _ in range(max_len - 1):
-                    active_beams = [hypothesis for hypothesis in beams if not hypothesis[4]]
-                    if not active_beams:
-                        break
-
-                    target_tokens = torch.stack([hypothesis[0] for hypothesis in active_beams])
-                    beam_encoder_outputs = source_output.expand(len(active_beams), -1, -1)
-                    beam_source_mask = source_mask.expand(len(active_beams), -1)
-                    decoder_result = self.decode(
-                        target_tokens=target_tokens,
-                        encoder_outputs=beam_encoder_outputs,
-                        tgt_mask=self.make_tgt_mask(target_tokens),
-                        src_mask=beam_source_mask,
-                        return_attention=return_attentions,
-                    )
-
-                    if return_attentions:
-                        decoder_outputs, target_self_attention, cross_attention = decoder_result
-                    else:
-                        decoder_outputs = decoder_result
-
-                    logits = (
-                        decoder_outputs[:, -1, :] @ self.weight_linear_output
-                        + self.bias_linear_output
-                    )
-                    log_probs = torch.log_softmax(logits, dim=-1)
-                    log_probs[:, bos_id] = float("-inf")
-                    log_probs[:, self.tgt_pad_id] = float("-inf")
-
-                    candidates = [hypothesis for hypothesis in beams if hypothesis[4]]
-                    tokens_per_beam = min(k, log_probs.size(-1))
-                    for beam_index, hypothesis in enumerate(active_beams):
-                        next_scores, next_tokens = torch.topk(
-                            log_probs[beam_index], k=tokens_per_beam
-                        )
-                        if return_attentions:
-                            self_attention_row = target_self_attention[beam_index, -1, :]
-                            cross_attention_row = cross_attention[beam_index, -1, :]
-
-                        for next_score, next_token in zip(next_scores, next_tokens):
-                            if not torch.isfinite(next_score):
-                                continue
-                            token_id = int(next_token.item())
-                            new_tokens = torch.cat((hypothesis[0], next_token.view(1)))
-                            self_rows = hypothesis[2]
-                            cross_rows = hypothesis[3]
-                            if return_attentions:
-                                self_rows = [*self_rows, self_attention_row]
-                                cross_rows = [*cross_rows, cross_attention_row]
-                            candidates.append((
-                                new_tokens,
-                                hypothesis[1] + float(next_score.item()),
-                                self_rows,
-                                cross_rows,
-                                token_id == eos_id,
-                            ))
-
-                    if not candidates:
-                        break
-
-                    def normalized_score(hypothesis):
-                        generated_length = max(1, hypothesis[0].numel() - 1)
-                        penalty = ((5.0 + generated_length) / 6.0) ** length_penalty
-                        return hypothesis[1] / penalty
-
-                    beams = sorted(candidates, key=normalized_score, reverse=True)[:k]
-
-                def normalized_score(hypothesis):
-                    generated_length = max(1, hypothesis[0].numel() - 1)
-                    penalty = ((5.0 + generated_length) / 6.0) ** length_penalty
-                    return hypothesis[1] / penalty
-
-                best_hypotheses.append(max(beams, key=normalized_score))
-
-            max_generated_length = max(hypothesis[0].numel() for hypothesis in best_hypotheses)
-            generated_ids = torch.full(
-                (batch_size, max_generated_length),
-                fill_value=self.tgt_pad_id,
-                dtype=torch.long,
-                device=src_tokens.device,
+            ids = self._beam_search(
+                encoder_outputs, src_mask, bos_id, eos_id, effective_max_len, beam_count, length_penalty
             )
-            for batch_index, hypothesis in enumerate(best_hypotheses):
-                generated_ids[batch_index, : hypothesis[0].numel()] = hypothesis[0]
+            if not return_attentions:
+                return ids
 
-            if return_attentions:
-                step_count = max(hypothesis[0].numel() - 1 for hypothesis in best_hypotheses)
-                target_self_attention_matrix = torch.zeros(
-                    batch_size,
-                    step_count,
-                    step_count,
-                    dtype=encoder_outputs.dtype,
-                    device=src_tokens.device,
+            # Tính attention một lần trên đúng chuỗi đã chọn, không tính hàng sau EOS.
+            if ids.size(1) == 1:
+                target_attention = encoder_outputs.new_zeros(ids.size(0), 0, 0)
+                cross_attention = encoder_outputs.new_zeros(ids.size(0), 0, src_tokens.size(1))
+            else:
+                _, target_attention, cross_attention = self.decode(
+                    ids[:, :-1], encoder_outputs, src_mask=src_mask, return_attention=True
                 )
-                cross_attention_matrix = encoder_outputs.new_zeros(
-                    batch_size, step_count, src_tokens.size(1)
-                )
-                for batch_index, hypothesis in enumerate(best_hypotheses):
-                    for step, attention_row in enumerate(hypothesis[2]):
-                        target_self_attention_matrix[
-                            batch_index, step, : attention_row.size(0)
-                        ] = attention_row
-                    for step, attention_row in enumerate(hypothesis[3]):
-                        cross_attention_matrix[batch_index, step] = attention_row
-
-                return generated_ids, {
-                    "source_self_attention": source_self_attention,
-                    "target_self_attention": target_self_attention_matrix,
-                    "cross_attention": cross_attention_matrix,
-                }
-            return generated_ids
+                after_eos = F.pad(ids[:, 1:-1].eq(eos_id).cumsum(1), (1, 0)).bool().unsqueeze(-1)
+                target_attention.masked_fill_(after_eos, 0)
+                cross_attention.masked_fill_(after_eos, 0)
+            return ids, {
+                "source_self_attention": source_attention,
+                "target_self_attention": target_attention,
+                "cross_attention": cross_attention,
+            }
         finally:
             self.train(was_training)
 

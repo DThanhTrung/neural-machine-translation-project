@@ -4,6 +4,7 @@ from collections.abc import Callable
 
 import torch
 
+from src import DEFAULT_SEED
 from src.data import WordTokenizer
 from src.models.lstm import Seq2SeqLSTM
 
@@ -62,7 +63,7 @@ class LSTMTranslator:
 
     def sample_with_attention(
         self, sentence: str, max_len: int | None = None, *, top_p: float = 0.9,
-        temperature: float = 0.7, no_repeat_ngram_size: int = 1, seed: int = 42,
+        temperature: float = 0.7, no_repeat_ngram_size: int = 1, seed: int = DEFAULT_SEED,
     ) -> tuple[list[int], torch.Tensor]:
         """Sample an English sentence's translation and return the matching attention."""
         ids, attention = self.model.sample_with_attention(

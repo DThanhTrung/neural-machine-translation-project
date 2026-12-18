@@ -8,6 +8,7 @@ from time import perf_counter
 import torch
 from torch.utils.data import DataLoader, Subset
 
+from src import DEFAULT_SEED
 from src.evaluation import calculate_bleu
 from src.training.lstm_checkpoint import LSTMCheckpoint
 
@@ -43,7 +44,7 @@ def main():
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--dev-pairs", type=int, default=2000)
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--full-eval", action="store_true", help="Compare on full dev and test the winner.")
     args = parser.parse_args()
     if args.dev_pairs < 1:

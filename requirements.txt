@@ -4,6 +4,7 @@ torch>=2.5.0
 
 # Tokenization, text preprocessing, and evaluation
 regex>=2024.11.6
+tokenizers>=0.20.0
 nltk>=3.9.1
 sacrebleu>=2.5.1
 
@@ -17,7 +18,7 @@ matplotlib>=3.9.2
 seaborn>=0.13.2
 
 # Model saving
-safetensors>=0.8.0
+safetensors>=0.7.0
 
 # Development and testing
 pytest>=8.3.3

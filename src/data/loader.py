@@ -5,6 +5,7 @@ from pathlib import Path
 import torch
 from torch.utils.data import DataLoader
 
+from src import DEFAULT_SEED
 from .collator import TranslationCollator
 from .dataset import TranslationDataset
 from .readers import ParallelTextReader
@@ -20,7 +21,7 @@ def create_dataloader(
     batch_size: int = 64,
     shuffle: bool = False,
     num_workers: int = 0,
-    seed: int = 42,
+    seed: int = DEFAULT_SEED,
     return_metadata: bool = False,
     return_tokens: bool = False,
 ) -> DataLoader:

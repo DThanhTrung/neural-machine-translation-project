@@ -1,47 +1,43 @@
-"""Module cross-attention giữa decoder và encoder."""
+"""Cross-attention giữa decoder và output của encoder."""
 
 from __future__ import annotations
 
 from typing import Optional
 
-import torch
 from torch import Tensor, nn
+
+from .multi_head_attention import MultiHeadAttention
 
 
 class CrossAttention(nn.Module):
-    """Tính attention giữa query của decoder và output của encoder."""
+    """Multi-head cross-attention dùng ``MultiHeadAttention``."""
 
     def __init__(
         self,
         input_dim: int,
-        hidden_dim: int
+        hidden_dim: int,
+        num_heads: int = 1,
+        dropout_p: float = 0.0,
     ) -> None:
-        """Khởi tạo Wq cho decoder và Wk, Wv cho encoder.
+        """Khởi tạo ``MultiHeadAttention`` cho cross-attention.
 
         Args:
             input_dim: Số chiều vector decoder và encoder.
-            hidden_dim: Số chiều query và key sau phép chiếu.
-            padding_mask: Mask padding trong output encoder.
+            hidden_dim: Số chiều chiếu attention (phải bằng ``input_dim``).
+            num_heads: Số head của multi-head attention.
+            dropout_p: Xác suất dropout trên trọng số attention.
         """
         super().__init__()
 
+        if hidden_dim != input_dim:
+            raise ValueError(
+                f"hidden_dim={hidden_dim} phải bằng input_dim={input_dim}"
+            )
+
         self.input_dim = input_dim
         self.hidden_dim = hidden_dim
-
-
-        self.Wq = nn.Parameter(torch.empty(input_dim, hidden_dim))
-        self.bq = nn.Parameter(torch.zeros(hidden_dim))
-
-        self.Wk = nn.Parameter(torch.empty(input_dim, hidden_dim))
-        self.bk = nn.Parameter(torch.zeros(hidden_dim))
-
-        self.Wv = nn.Parameter(torch.empty(input_dim, input_dim))
-        self.bv = nn.Parameter(torch.zeros(input_dim))
-
-        nn.init.xavier_uniform_(self.Wq)
-        nn.init.xavier_uniform_(self.Wk)
-        nn.init.xavier_uniform_(self.Wv)
-
+        self.num_heads = num_heads
+        self.mha = MultiHeadAttention(input_dim, num_heads, dropout_p)
 
     def forward(
         self,
@@ -55,33 +51,13 @@ class CrossAttention(nn.Module):
         """Nhận query decoder và key/value encoder, trả output cùng chiều query.
 
         Args:
-            query_vectors: Vector từ decoder.
-            key_vectors: Vector encoder dùng để tạo key.
-            value_vectors: Vector encoder dùng để tạo value.
-            padding_mask: Mask padding source của batch hiện tại.
+            query_vectors: Vector từ decoder ``(B, T, input_dim)``.
+            key_vectors: Vector encoder ``(B, S, input_dim)``.
+            value_vectors: Vector encoder ``(B, S, input_dim)``.
+            padding_mask: Mask padding source ``(B, S)`` với ``True`` = bị che.
+            return_attention: Nếu ``True``, trả thêm trọng số attention ``(B, T, S)``.
         """
-        Q = query_vectors @ self.Wq + self.bq
-        K = key_vectors @ self.Wk + self.bk
-        V = value_vectors @ self.Wv + self.bv
-
-        scores = Q @ K.transpose(-2, -1)
-        scores = scores / (self.hidden_dim ** 0.5)
-
-        if padding_mask is not None :
-            if 2 == padding_mask.ndim :
-                padding_mask = padding_mask[:, None , :]
-
-            scores = scores.masked_fill(
-                padding_mask.bool(),
-                torch.finfo(scores.dtype).min
-            )
-
-        attn_weights = torch.softmax(
-            scores,
-            dim=-1
+        return self.mha(
+            query_vectors, key_vectors, value_vectors, padding_mask,
+            return_attention=return_attention,
         )
-
-        output = attn_weights @ V
-        if return_attention:
-            return output, attn_weights
-        return output

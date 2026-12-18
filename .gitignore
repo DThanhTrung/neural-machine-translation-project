@@ -211,7 +211,6 @@ tempCodeRunnerFile.py
 /artifacts/tokenizers/
 /artifacts/outputs/
 /artifacts/lstm*/
-best_models/
 
 # PyPI configuration file
 .pypirc
@@ -224,5 +223,10 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
-# Bỏ qua thư mục data
-data/
+# Bỏ qua thư mục data và trọng số cục bộ
+/data/*
+!/data/raw/
+/data/raw/*
+!/data/raw/IWSLT_2015/
+checkpoints/
+demo/

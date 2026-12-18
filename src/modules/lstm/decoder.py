@@ -1,4 +1,4 @@
-"""One recurrent decoding step with source attention."""
+"""Teacher-forced and single-step LSTM decoding with source attention."""
 
 import torch
 from torch import nn
@@ -18,6 +18,12 @@ class LSTMDecoder(nn.Module):
         )
         self.attention = BahdanauAttention(hidden_dim)
         self.projection = nn.Linear(2 * hidden_dim, vocab_size)
+
+    def forward(self, tokens, state, encoder_outputs, source_padding_mask):
+        """Teacher forcing supplies all decoder inputs before the recurrent pass."""
+        queries, _ = self.lstm(self.dropout(self.embedding(tokens)), state)
+        context, _ = self.attention(queries, encoder_outputs, source_padding_mask)
+        return self.projection(self.dropout(torch.cat((queries, context), dim=-1)))
 
     def forward_step(
         self, token: torch.Tensor, state: tuple[torch.Tensor, torch.Tensor],

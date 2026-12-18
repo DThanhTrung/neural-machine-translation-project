@@ -13,7 +13,7 @@ def main() -> None:
     # Redirected Windows output may use a code page that cannot show Vietnamese.
     sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--data-root", type=Path, default=Path("data/raw"))
+    parser.add_argument("--data-root", type=Path, default=Path("data/processed"))
     parser.add_argument("--source-path", type=Path)
     parser.add_argument("--target-path", type=Path)
     parser.add_argument("--tokenizer-dir", type=Path, default=Path("artifacts/tokenizers"))
@@ -24,8 +24,8 @@ def main() -> None:
     if (args.source_path is None) != (args.target_path is None):
         parser.error("Provide --source-path and --target-path together.")
 
-    source_path = args.source_path or args.data_root / "IWSLT/train/train.en.txt"
-    target_path = args.target_path or args.data_root / "IWSLT/train/train.vi.txt"
+    source_path = args.source_path or args.data_root / "train/train.en.txt"
+    target_path = args.target_path or args.data_root / "train/train.vi.txt"
     source_json = args.tokenizer_dir / "source.json"
     target_json = args.tokenizer_dir / "target.json"
     if not source_json.is_file() or not target_json.is_file():
