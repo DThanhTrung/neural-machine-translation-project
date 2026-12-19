@@ -230,3 +230,8 @@ __marimo__/
 !/data/raw/IWSLT_2015/
 checkpoints/
 demo/
+report/
+
+# Giữ lại log huấn luyện chia sẻ cho giảng viên
+!logs/
+!logs/**/*.log

@@ -1,0 +1,3 @@
+model,epoch,parameters,test_pairs,beam_size,max_tokens,bleu_4
+EnViT5-base,3,275102976,10000,1,128,37.9663
+EnViT5-base,3,275102976,10000,4,128,38.4726

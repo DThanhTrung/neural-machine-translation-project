@@ -1,0 +1,20 @@
+{
+  "model": "VietAI/envit5-base",
+  "revision": "566dbc9ac15deae06ab4675c38c0a5df62f4f500",
+  "seed": 36,
+  "epochs": 3,
+  "batch": 16,
+  "accumulation": 2,
+  "max_tokens": 128,
+  "lr": 3e-05,
+  "warmup": 0.06,
+  "precision": "bf16",
+  "data": {
+    "train/train.en.txt": "6632932d7d55ee926281cd4c6638b73ab1144f186f57ad068fd9608974dae4be",
+    "train/train.vi.txt": "ef49e989fc42cced951f28ebb064f3d1bd27e90e0a44326f4b2a4daf863cee2a",
+    "dev/dev.en.txt": "7c69354aca6e8af2045d8bc7c9de3bbd340aeadac5c4bfda8c3a9475eecadac4",
+    "dev/dev.vi.txt": "1817ad3ba040ed44cd1d44c20be6a53b8ef8317d767146e876c40a831406f140",
+    "test/test.en.txt": "39fd862f8908c9c7b5e22e4900b37a15fe4dcf2bcc6b1bc057d13b031197fea5",
+    "test/test.vi.txt": "dbc6dd0a89bcd667a790e3780baa8fd937051185f20dc957ddf2b911f5f6ad6c"
+  }
+}
