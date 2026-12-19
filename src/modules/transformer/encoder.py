@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
 from torch import Tensor, nn
 
 from .ffn import FFN
@@ -12,8 +10,6 @@ from .self_attention import SelfAttention
 
 
 class Encoder(nn.Module):
-    """Chuỗi encoder layer gồm self-attention, residual và LayerNorm."""
-
     def __init__(
         self,
         input_dim: int,
@@ -30,23 +26,6 @@ class Encoder(nn.Module):
         interleaved_pe: bool = True,
         attention_dropout_p: float = 0.0,
     ) -> None:
-        """Khởi tạo các cặp self-attention và FFN.
-
-        Args:
-            input_dim: Số chiều embedding và vector source.
-            source_vocab_size: Số lượng token trong vocabulary source.
-            src_pad_id: ID của token padding source.
-            attention_hidden_dim: Số chiều query/key.
-            ffn_hidden_dim: Số chiều ẩn của FFN.
-            num_layers: Số encoder layer.
-            dropout_p: Xác suất dropout.
-            max_len: Độ dài câu tối đa cho positional encoding.
-            num_heads: Số head của self-attention.
-            activation: Hàm kích hoạt của FFN (``relu``, ``gelu``, ``silu``).
-            scale_embedding: Có nhân embedding với ``sqrt(input_dim)`` hay không.
-            interleaved_pe: Bố cục sin/cos của positional encoding.
-            attention_dropout_p: Xác suất dropout của attention weights.
-        """
         super().__init__()
         self.input_dim = input_dim
         self.scale_embedding = scale_embedding
@@ -87,11 +66,11 @@ class Encoder(nn.Module):
     def forward(
         self,
         source_tokens: Tensor,
-        src_mask: Optional[Tensor] = None,
+        src_mask: Tensor | None = None,
         *,
         return_attention: bool = False,
     ) -> Tensor | tuple[Tensor, Tensor]:
-        """Embed source token IDs rồi mã hóa thành ``(B, source_len, input_dim)``."""
+        # Cắt theo max_len của positional encoding để tránh vượt bảng vị trí.
         max_len = self.positional_encoding.encoding.shape[1]
         source_tokens = source_tokens[:, :max_len]
         if src_mask is not None:

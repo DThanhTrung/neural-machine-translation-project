@@ -19,19 +19,21 @@ VIETNAMESE_GLUED_RE = re.compile(
     r"(?=[A-ZÀÁẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬĐÈÉẺẼẸÊẾỀỂỄỆÌÍỈĨỊÒÓỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÙÚỦŨỤƯỨỪỬỮỰỲÝỶỸỴ])"
 )
 
-# Chuẩn hóa HTML, Unicode, khoảng trắng
+# Chuẩn hóa HTML, Unicode và khoảng trắng
 def normalize_text(text: str) -> str:
     text = html.unescape(text)
     text = unicodedata.normalize("NFC", text)
     text = text.replace(",", " , ")
     return " ".join(text.split())
 
-# Chuản hóa tiếng anh
+
+# Ghép lại dạng rút gọn tiếng Anh bị tách rời (vd: don 't -> don't)
 def normalize_english_text(text: str) -> str:
     text = normalize_text(text)
     return ENGLISH_SPLIT_RE.sub(lambda m: "".join(g for g in m.groups() if g), text)
 
-# Chuẩn hóa tiếng việt
+
+# Tách từ tiếng Việt bị dính chữ thường-hoa
 def normalize_vietnamese_text(text: str) -> str:
     text = normalize_text(text)
     return VIETNAMESE_GLUED_RE.sub(" ", text)

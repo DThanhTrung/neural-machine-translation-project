@@ -25,14 +25,10 @@ def create_dataloader(
     return_metadata: bool = False,
     return_tokens: bool = False,
 ) -> DataLoader:
-    """Return CPU ``(src, tgt)`` batches, preserving the final partial batch.
+    """Tạo DataLoader trả về batch CPU (src, tgt), giữ cả batch cuối nếu thiếu.
 
-    Set ``shuffle=True`` for training only. Keep ``num_workers=0`` initially
-    on Windows; multiprocessing callers must use a ``__main__`` guard and
-    picklable tokenizers. The trainer owns device transfers and target shifts.
-    ``return_metadata=True`` returns a dict with tensors and unpadded lengths.
-    ``return_tokens=True`` also includes original content tokens and implies
-    metadata mode. Only this mode requires tokenizer.tokenize().
+    Chỉ bật shuffle=True khi train. Đặt return_metadata=True để lấy thêm
+    độ dài gốc; return_tokens=True trả thêm token gốc trước khi ánh xạ UNK.
     """
     if batch_size <= 0:
         raise ValueError("batch_size must be positive.")

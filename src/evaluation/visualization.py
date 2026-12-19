@@ -14,13 +14,9 @@ def visualize_attention_matrix(
     cmap: str = "gray",
     title: str = "Attention matrix",
 ):
-    """Visualize the alignment between source and predicted tokens.
+    """Vẽ heatmap ma trận attention (hàng: token dịch, cột: token nguồn).
 
-    ``attn_matrix[prediction_index, source_index]`` is the attention weight
-    used for one predicted token over one source token.
-
-    Returns the Matplotlib ``(figure, axes)`` pair so callers can display,
-    save, or further customize the plot.
+    Trả về cặp (figure, axes) của Matplotlib để lưu hoặc chỉnh thêm.
     """
     if not src_sentence:
         raise ValueError("src_sentence không được rỗng.")

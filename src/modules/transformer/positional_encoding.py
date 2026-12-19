@@ -9,23 +9,13 @@ from torch import Tensor, nn
 
 
 class PositionalEncoding(nn.Module):
-    """Mã hóa vị trí sinusoidal, không có tham số học được."""
-
     def __init__(
         self,
         input_dim: int,
         max_len: int,
         interleaved: bool = True,
     ) -> None:
-        """Tạo sẵn ma trận mã hóa vị trí.
-
-        Args:
-            input_dim: Số chiều của mỗi vector vị trí.
-            max_len: Độ dài câu lớn nhất được hỗ trợ.
-            interleaved: ``True`` xếp sin/cos xen kẽ (Vaswani); ``False`` xếp sin nửa đầu, cos nửa sau (Marian).
-        """
         super().__init__()
-
         if input_dim % 2 != 0:
             raise ValueError("input_dim phải là số chẵn")
 
@@ -37,9 +27,11 @@ class PositionalEncoding(nn.Module):
 
         encoding = torch.zeros(max_len, input_dim)
         if interleaved:
+            # Xen kẽ sin/cos theo Vaswani et al. (2017).
             encoding[:, 0::2] = torch.sin(positions * div_term)
             encoding[:, 1::2] = torch.cos(positions * div_term)
         else:
+            # Nửa đầu sin, nửa sau cos để tương thích định dạng Marian.
             half = input_dim // 2
             encoding[:, :half] = torch.sin(positions * div_term)
             encoding[:, half:] = torch.cos(positions * div_term)
@@ -51,7 +43,6 @@ class PositionalEncoding(nn.Module):
         )
 
     def forward(self, vectors: Tensor) -> Tensor:
-        """Cộng mã hóa vị trí vào vectors dạng ``(B, L, input_dim)``."""
         max_len = self.encoding.shape[1]
         vectors = vectors[:, :max_len, :]
         _, seq_len, _ = vectors.shape

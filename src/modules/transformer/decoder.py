@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
 from torch import Tensor, nn
 
 from .cross_attention import CrossAttention
@@ -13,8 +11,6 @@ from .self_attention import SelfAttention
 
 
 class Decoder(nn.Module):
-    """Chuỗi decoder layer gồm masked self-attention và cross-attention."""
-
     def __init__(
         self,
         input_dim: int,
@@ -31,23 +27,6 @@ class Decoder(nn.Module):
         interleaved_pe: bool = True,
         attention_dropout_p: float = 0.0,
     ) -> None:
-        """Khởi tạo các decoder layer.
-
-        Args:
-            input_dim: Số chiều embedding và vector target.
-            target_vocab_size: Số lượng token trong vocabulary target.
-            tgt_pad_id: ID của token padding target.
-            attention_hidden_dim: Số chiều query/key.
-            ffn_hidden_dim: Số chiều ẩn của FFN.
-            num_layers: Số decoder layer.
-            dropout_p: Xác suất dropout.
-            max_len: Độ dài câu tối đa cho positional encoding.
-            num_heads: Số head của attention.
-            activation: Hàm kích hoạt của FFN (``relu``, ``gelu``, ``silu``).
-            scale_embedding: Có nhân embedding với ``sqrt(input_dim)`` hay không.
-            interleaved_pe: Bố cục sin/cos của positional encoding.
-            attention_dropout_p: Xác suất dropout của attention weights.
-        """
         super().__init__()
         self.input_dim = input_dim
         self.scale_embedding = scale_embedding
@@ -97,20 +76,11 @@ class Decoder(nn.Module):
         self,
         target_tokens: Tensor,
         encoder_outputs: Tensor,
-        tgt_mask: Optional[Tensor] = None,
-        src_mask: Optional[Tensor] = None,
+        tgt_mask: Tensor | None = None,
+        src_mask: Tensor | None = None,
         *,
         return_attention: bool = False,
     ) -> Tensor | tuple[Tensor, Tensor, Tensor]:
-        """Giải mã target dựa trên target trước đó và output encoder.
-
-        Args:
-            target_tokens: ID của các token target đầu vào decoder.
-            encoder_outputs: Biểu diễn source do encoder tạo ra.
-            tgt_mask: Mask target của batch hiện tại.
-            src_mask: Mask source dùng cho cross-attention.
-            return_attention: Nếu ``True``, trả thêm self-attention và cross-attention tầng cuối.
-        """
         max_len = self.positional_encoding.encoding.shape[1]
         target_tokens = target_tokens[:, :max_len]
         if tgt_mask is not None:

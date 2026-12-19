@@ -8,10 +8,9 @@ from .vocabulary import SPECIAL_TOKENS, Vocabulary
 
 
 class WordTokenizer:
-    """Convert text and IDs using one fixed vocabulary.
+    """Chuyển đổi qua lại giữa văn bản và danh sách ID trên một từ điển cố định.
 
-    encode() adds no padding or boundaries; the existing loader owns those.
-    Unknown words cannot be recovered by decode and remain ``<unk>``.
+    encode() không tự thêm PAD/BOS/EOS; từ ngoài từ điển giữ nguyên là <unk> khi decode.
     """
 
     def __init__(self, vocabulary: Vocabulary, *, min_freq: int | None = None):

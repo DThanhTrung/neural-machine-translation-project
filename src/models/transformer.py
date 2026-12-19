@@ -5,21 +5,16 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import torch
 import torch.nn.functional as F
 from torch import Tensor, nn
 
-from ..modules.transformer import (
-    Decoder,
-    Encoder,
-)
+from ..modules.transformer import Decoder, Encoder
 
 
 class Transformers(nn.Module):
-    """Mô hình Transformer gồm positional encoding, encoder và decoder."""
-
     def __init__(
         self,
         input_dim: int,
@@ -38,26 +33,8 @@ class Transformers(nn.Module):
         scale_embedding: bool = False,
         interleaved_pe: bool = True,
         attention_dropout_p: float = 0.0,
-        decoder_start_token_id: Optional[int] = None,
+        decoder_start_token_id: int | None = None,
     ) -> None:
-        """Khởi tạo toàn bộ module và projection ra vocabulary target.
-
-        Args:
-            input_dim: Số chiều vector đầu vào của encoder và decoder.
-            attention_hidden_dim: Số chiều query/key trong attention.
-            ffn_hidden_dim: Số chiều ẩn của FFN.
-            num_layers: Số layer dùng cho encoder và decoder.
-            dropout_p: Xác suất dropout của các layer.
-            tgt_vocab_size: Kích thước vocabulary target.
-            src_vocab_size: Kích thước vocabulary source.
-            max_len: Độ dài câu lớn nhất cho positional encoding.
-            num_heads: Số head của multi-head attention.
-            activation: Hàm kích hoạt FFN (``relu``, ``gelu``, ``silu``).
-            scale_embedding: Có nhân embedding với ``sqrt(input_dim)`` hay không.
-            interleaved_pe: Bố cục sin/cos của positional encoding.
-            attention_dropout_p: Xác suất dropout trên attention weights.
-            decoder_start_token_id: Token bắt đầu decoder (mặc định None).
-        """
         super().__init__()
         self.src_pad_id = src_pad_id
         self.tgt_pad_id = tgt_pad_id
@@ -159,7 +136,6 @@ class Transformers(nn.Module):
         strict: bool = True,
         assign: bool = False,
     ):
-        """Nạp state_dict, tự động ánh xạ nếu là checkpoint viết tay cũ."""
         state_dict = self._convert_legacy_state_dict(state_dict)
         return super().load_state_dict(state_dict, strict=strict, assign=assign)
 
@@ -169,7 +145,7 @@ class Transformers(nn.Module):
         model_dir: str | Path,
         device: str | torch.device = "cpu",
     ) -> "Transformers":
-        """Khởi tạo ``Transformers`` và nạp trực tiếp trọng số Marian từ ``config.json`` + ``model.safetensors``."""
+        """Nạp trọng số Marian từ config.json và model.safetensors."""
         from safetensors.torch import load_file
 
         model_dir = Path(model_dir)
@@ -282,21 +258,18 @@ class Transformers(nn.Module):
         return model.to(device).eval()
 
     def make_src_mask(self, source_tokens: Tensor) -> Tensor:
-        """Tạo mask padding cho token source."""
         return self.src_pad_id == source_tokens
 
     def make_tgt_mask(self, target_tokens: Tensor) -> Tensor:
-        """Tạo mask padding cho token target."""
         return self.tgt_pad_id == target_tokens
 
     def encode(
         self,
         source_tokens: Tensor,
-        src_mask: Optional[Tensor] = None,
+        src_mask: Tensor | None = None,
         *,
         return_attention: bool = False,
     ) -> Tensor | tuple[Tensor, Tensor]:
-        """Cộng mã hóa vị trí và chạy riêng nhánh encoder."""
         return self.encoder(
             source_tokens=source_tokens,
             src_mask=src_mask,
@@ -307,12 +280,11 @@ class Transformers(nn.Module):
         self,
         target_tokens: Tensor,
         encoder_outputs: Tensor,
-        tgt_mask: Optional[Tensor] = None,
-        src_mask: Optional[Tensor] = None,
+        tgt_mask: Tensor | None = None,
+        src_mask: Tensor | None = None,
         *,
         return_attention: bool = False,
     ) -> Tensor | tuple[Tensor, Tensor, Tensor]:
-        """Chạy riêng nhánh decoder dựa trên output encoder."""
         return self.decoder(
             target_tokens=target_tokens,
             encoder_outputs=encoder_outputs,
@@ -325,10 +297,9 @@ class Transformers(nn.Module):
         self,
         source_tokens: Tensor,
         target_tokens: Tensor,
-        src_mask: Optional[Tensor] = None,
-        tgt_mask: Optional[Tensor] = None,
+        src_mask: Tensor | None = None,
+        tgt_mask: Tensor | None = None,
     ) -> Tensor:
-        """Encode source, decode target và trả logits theo vocabulary target."""
         if src_mask is None:
             src_mask = self.make_src_mask(source_tokens=source_tokens)
         if tgt_mask is None:
@@ -410,15 +381,15 @@ class Transformers(nn.Module):
         eos_id: int,
         max_len: int = 128,
         *,
-        num_beams: Optional[int] = None,
+        num_beams: int | None = None,
         k: int = 4,
         length_penalty: float = 0.6,
         return_attentions: bool = False,
     ) -> Tensor | tuple[Tensor, dict[str, Tensor]]:
-        """Sinh target tự hồi quy từ source token IDs (hỗ trợ greedy, beam search và trả attention).
+        """Sinh chuỗi đích tự hồi quy (greedy hoặc beam search).
 
-        Trả về tensor ``(batch_size, generated_length)`` có chứa ``bos_id``.
-        ``num_beams`` (nếu truyền) được ưu tiên hơn ``k``. ``max_len`` tính cả token bắt đầu.
+        Kết quả gồm cả bos_id; max_len tính cả token bắt đầu.
+        Nếu truyền num_beams thì ưu tiên hơn k.
         """
         if max_len < 1:
             raise ValueError("max_len phải lớn hơn hoặc bằng 1")

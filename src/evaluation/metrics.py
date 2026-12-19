@@ -3,10 +3,7 @@ from collections import Counter
 from math import exp, log
 
 
-def _get_ngrams(
-    tokens: list[str], 
-    order: int
-) -> Counter:
+def _get_ngrams(tokens: list[str], order: int) -> Counter:
     return Counter(
         tuple(tokens[idx : (idx + order)])
         for idx in range(len(tokens) - order + 1)
@@ -17,7 +14,7 @@ def _calculate_precision(
     prediction: list[str],
     reference: list[str],
     order: int,
-) -> tuple[int, int] :
+) -> tuple[int, int]:
     prediction_counts = _get_ngrams(prediction, order)
     reference_counts = _get_ngrams(reference, order)
 
@@ -35,7 +32,7 @@ def _calculate_corpus_level_bleu(
     references: list[list[str]],
     max_order: int = 4,
     smoothing_eps: float = 1e-10,
-) -> float :
+) -> float:
     predictions = list(predictions)
     references = list(references)
 
@@ -87,7 +84,7 @@ def calculate_bleu(
     references: list[list[str]],
     max_order: int = 4,
     smoothing_eps: float = 1e-10,
-) -> float :
+) -> float:
     if not isinstance(max_order, int) or max_order <= 0:
         raise ValueError("max_order phải là số nguyên dương!")
     if smoothing_eps <= 0:
